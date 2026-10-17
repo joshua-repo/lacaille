@@ -5,6 +5,17 @@ Layout, which is the whole design:
     <root>/raw/<source>/<table>/session_date=YYYY-MM-DD/<stamp>-<pid>-<n>.parquet
     <root>/raw/<source>/expirations/<stamp>-<pid>.parquet
     <root>/ledger/<stamp>-<pid>.parquet
+    <root>/commits/<stamp>-<pid>-<n>.parquet
+    <root>/EPOCH
+
+**A write is visible once something names it** -- in a store with an `EPOCH`.
+Every write's files share one write id (`<stamp>-<pid>-<n>`, the prefix of
+each file name). The ledger entry that records a fill carries it, and
+`record()` writes a `commits/` row for a recording; either one is the commit.
+Files nobody named are a write killed before its bookkeeping, and no read
+opens them. Files stamped before the epoch predate write ids and are read
+unconditionally, and a store with no `EPOCH` reads every file, as it always
+did. The cutover is `integrity.begin_epoch`.
 
 **`raw/` is immutable and append-only, and holds the vendor's own columns.**
 Nothing is renamed, converted, dropped or repaired on the way in. Two columns
@@ -45,11 +56,12 @@ import os
 import shutil
 import threading
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from antlia.auth.credentials import home
-from antlia.history.engine import duckdb, pa
+from antlia.history.engine import duckdb, pa, pq
 from antlia.history.types import DATED, PROVENANCE, TableSpec
 
 #: Where the store lives when nothing says otherwise. Beside the credentials
@@ -67,6 +79,12 @@ STAGING = ".staging"
 
 #: Where `check --repair` puts a file it cannot read.
 QUARANTINE = ".quarantine"
+
+#: The cutover to committed reads: one ISO timestamp, written once.
+EPOCH = "EPOCH"
+
+#: How a write id's leading stamp is spelled, in every file name.
+STAMP = "%Y%m%dT%H%M%S%f"
 
 _lock = threading.Lock()
 
@@ -99,6 +117,11 @@ def ledger_dir(base: Path) -> Path:
 def recordings_dir(base: Path) -> Path:
     """The recording-attempt log: one row per try, see `history.recordings`."""
     return base / "recordings"
+
+
+def commits_dir(base: Path) -> Path:
+    """Commits for writes no ledger entry describes: recordings."""
+    return base / "commits"
 
 
 def staging_dir(base: Path) -> Path:
@@ -170,16 +193,20 @@ def write(
     date_expression: str | None,
     *,
     ingested_at: dt.datetime | None = None,
-) -> int:
-    """Append one vendor frame to `raw/`. Returns the row count written.
+) -> Written:
+    """Append one vendor frame to `raw/`. Returns its rows and its write id.
+
+    The rows are not readable, in a store with an epoch, until the id is
+    committed: by the ledger entry for a fill, by `commit` for a recording.
 
     `date_expression` is the source's own `date` projection, evaluated here to
     produce the partition value. It is required for dated tables and ignored
     for the rest.
     """
-    if frame.num_rows == 0:
-        return 0
     stamp = ingested_at or dt.datetime.now(dt.UTC)
+    tag = f"{stamp:{STAMP}}-{os.getpid()}-{next(_serial)}"
+    if frame.num_rows == 0:
+        return Written(0, tag)
     con = connect()
     try:
         con.register("vendor", frame)
@@ -202,7 +229,6 @@ def write(
     import pyarrow.dataset as ds
 
     directory = table_dir(base, source, spec.name)
-    tag = f"{stamp:%Y%m%dT%H%M%S%f}-{os.getpid()}-{next(_serial)}"
     partitioning = None
     if spec.name in DATED:
         partitioning = ds.partitioning(
@@ -239,7 +265,158 @@ def write(
                 os.replace(path, target)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    return int(prepared.num_rows)
+    return Written(int(prepared.num_rows), tag)
+
+
+@dataclass(frozen=True, slots=True)
+class Written:
+    """What one `write` appended, and the id that commits it."""
+
+    rows: int
+    write_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class Commit:
+    """One write somebody named, and when it became readable."""
+
+    write_id: str
+    source: str
+    table: str
+    symbol: str
+    rows: int
+    at: dt.datetime
+
+
+COMMITS = pa.schema(
+    [
+        ("write_id", pa.string()),
+        ("source", pa.string()),
+        ("table", pa.string()),
+        ("symbol", pa.string()),
+        ("rows", pa.int64()),
+        ("committed_at", pa.timestamp("us", tz="UTC")),
+    ]
+)
+
+
+def write_id(path: Path) -> str:
+    """The write a raw file belongs to: its name without the `-<i>.parquet`."""
+    return path.stem.rsplit("-", 1)[0]
+
+
+def written_at(write: str) -> dt.datetime | None:
+    """When a write was stamped, from its id. `None` for a name not ours."""
+    try:
+        return dt.datetime.strptime(write.split("-", 1)[0], STAMP).replace(tzinfo=dt.UTC)
+    except ValueError:
+        return None
+
+
+def epoch(base: Path) -> dt.datetime | None:
+    """When this store began reading only committed writes, or `None`."""
+    path = base / EPOCH
+    if not path.exists():
+        return None
+    return dt.datetime.fromisoformat(path.read_text().strip())
+
+
+def write_epoch(base: Path, at: dt.datetime) -> None:
+    """Set the cutover. `integrity.begin_epoch` is the guarded way in."""
+    base.mkdir(parents=True, exist_ok=True)
+    temp = base / f"{EPOCH}.tmp"
+    temp.write_text(at.astimezone(dt.UTC).isoformat() + "\n")
+    os.replace(temp, base / EPOCH)
+
+
+def commit(base: Path, written: Written, source: str, table: str, symbol: str) -> None:
+    """Name a write no ledger entry will: one row, staged then renamed."""
+    stamp = dt.datetime.now(dt.UTC)
+    frame = pa.Table.from_pydict(
+        {
+            "write_id": [written.write_id],
+            "source": [source],
+            "table": [table],
+            "symbol": [symbol],
+            "rows": [written.rows],
+            "committed_at": [stamp],
+        },
+        schema=COMMITS,
+    )
+    directory = commits_dir(base)
+    with _lock:
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / f"{stamp:{STAMP}}-{os.getpid()}-{next(_serial)}.parquet"
+        temp = target.with_suffix(".tmp")
+        pq.write_table(frame, temp)
+        os.replace(temp, target)
+
+
+def committed(base: Path) -> dict[str, Commit]:
+    """Every write somebody named, by write id: the ledger's and `commits/`.
+
+    The ledger's own `ingested_at` is when its batch was flushed, which is
+    exactly when the rows it names became readable.
+    """
+    out: dict[str, Commit] = {}
+    con = connect()
+    try:
+        ledger = ledger_dir(base)
+        if any(ledger.glob("*.parquet")):
+            pattern = str(ledger / "*.parquet")
+            columns = {
+                row[0]
+                for row in con.execute(
+                    "DESCRIBE SELECT * FROM read_parquet(?, union_by_name=true)", [pattern]
+                ).fetchall()
+            }
+            # Ledger files from before write ids have no such column, and a
+            # ledger made only of those has committed nothing.
+            if "write_id" in columns:
+                for row in con.execute(
+                    'SELECT write_id, source, "table", symbol, rows, ingested_at '
+                    "FROM read_parquet(?, union_by_name=true) WHERE write_id IS NOT NULL",
+                    [pattern],
+                ).fetchall():
+                    out[row[0]] = Commit(*row)
+        logged = commits_dir(base)
+        if any(logged.glob("*.parquet")):
+            for row in con.execute(
+                'SELECT write_id, source, "table", symbol, rows, committed_at FROM read_parquet(?)',
+                [str(logged / "*.parquet")],
+            ).fetchall():
+                out[row[0]] = Commit(*row)
+    finally:
+        con.close()
+    return out
+
+
+def _scan(
+    base: Path, source: str, table: str, as_of: dt.datetime | None = None
+) -> str | list[str] | None:
+    """What `read_parquet` should open for a table, or None when nothing is.
+
+    The glob itself in a store with no epoch, as it always was. Otherwise the
+    files a reader may see: stamped before the epoch, or committed -- and, for
+    `as_of`, committed by then.
+    """
+    pattern = _glob(base, source, table)
+    cut = epoch(base) if pattern is not None else None
+    if pattern is None or cut is None:
+        return pattern
+    names = committed(base)
+    keep: list[str] = []
+    for path in sorted(table_dir(base, source, table).glob("**/*.parquet")):
+        write = write_id(path)
+        known = names.get(write)
+        if known is not None:
+            if as_of is None or known.at <= as_of:
+                keep.append(str(path))
+            continue
+        stamped = written_at(write)
+        if stamped is not None and stamped < cut:
+            keep.append(str(path))
+    return keep or None
 
 
 def read(
@@ -255,6 +432,7 @@ def read(
     latest: bool = True,
     as_of: dt.datetime | None = None,
     con: duckdb.DuckDBPyConnection | None = None,
+    files: Sequence[Path] | None = None,
 ) -> pa.Table:
     """The canonical view of one source's raw files.
 
@@ -271,11 +449,18 @@ def read(
 
     `start`/`end` filter the partition column before the scan, so a narrow
     window over a wide store reads only the directories it needs.
+
+    `files` reads exactly those files instead of what a reader may see: for
+    `integrity`, which counts files no reader opens.
     """
     owned = con is None
     con = con or connect()
     try:
-        pattern = _glob(base, source, spec.name)
+        pattern: str | list[str] | None
+        if files is not None:
+            pattern = [str(p) for p in files] or None
+        else:
+            pattern = _scan(base, source, spec.name, as_of)
         if pattern is None:
             return empty(spec, con)
 
@@ -348,11 +533,15 @@ def ingests(
     Read from the rows rather than from the ledger on purpose: the ledger's own
     stamp is when the bookkeeping was flushed, seconds after the rows were
     written, and `as_of` filters on the rows.
+
+    **In a store with an epoch, a committed write's moment is its commit**, the
+    time `as_of` compares, so one ledger flush is one moment: the batch became
+    readable at once. Files from before the epoch keep their own stamp.
     """
     owned = con is None
     con = con or connect()
     try:
-        pattern = _glob(base, source, spec.name)
+        pattern = _scan(base, source, spec.name)
         if pattern is None:
             return []
         where = ""
@@ -360,12 +549,24 @@ def ingests(
         if symbol is not None:
             where = f' WHERE "{spec.subject}" = ?'
             params.append(symbol)
-        rows = con.execute(
-            "SELECT DISTINCT ingested_at FROM read_parquet(?, hive_partitioning=true, "
-            f"union_by_name=true){where} ORDER BY ingested_at",
+        if epoch(base) is None:
+            rows = con.execute(
+                "SELECT DISTINCT ingested_at FROM read_parquet(?, hive_partitioning=true, "
+                f"union_by_name=true){where} ORDER BY ingested_at",
+                params,
+            ).fetchall()
+            return [r[0] for r in rows]
+        names = committed(base)
+        found = con.execute(
+            "SELECT DISTINCT filename, ingested_at FROM read_parquet(?, "
+            f"hive_partitioning=true, union_by_name=true, filename=true){where}",
             params,
         ).fetchall()
-        return [r[0] for r in rows]
+        moments = set()
+        for filename, stamped in found:
+            known = names.get(write_id(Path(filename)))
+            moments.add(known.at if known is not None else stamped)
+        return sorted(moments)
     finally:
         if owned:
             con.close()

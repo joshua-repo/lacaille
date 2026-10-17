@@ -3,6 +3,7 @@
     antlia history                             # what is registered, what is held
     antlia history verify                      # one live round-trip per source
     antlia history check [--repair]            # is the store telling the truth?
+    antlia history check --epoch               # once, writers stopped: committed reads only
     antlia history plan option_eod AAPL --start 2026-06-01 --end 2026-08-28
     antlia history fill option_eod AAPL --start 2026-06-01 --end 2026-08-28 --workers 2
     antlia history coverage option_eod AAPL --start 2026-06-01 --end 2026-08-28
@@ -37,7 +38,7 @@ from typing import Any
 
 from antlia import auth, history
 from antlia.auth.errors import AuthError
-from antlia.history import attempts, ingest, ledger, recorder, store, types
+from antlia.history import attempts, ingest, integrity, ledger, recorder, store, types
 from antlia.history.errors import HistoryError
 
 Group = Callable[[argparse.ArgumentParser], None]
@@ -94,7 +95,14 @@ def rows(parser: argparse.ArgumentParser) -> None:
 
 def repairable(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "--repair", action="store_true", help="quarantine bad files and clear leaked staging"
+        "--repair",
+        action="store_true",
+        help="quarantine bad files, clear leaked staging, delete uncommitted writes",
+    )
+    parser.add_argument(
+        "--epoch",
+        action="store_true",
+        help="from now on read only committed writes (once; every writer stopped first)",
     )
 
 
@@ -180,6 +188,13 @@ def verify(args: argparse.Namespace) -> int:
 
 
 def check(args: argparse.Namespace) -> int:
+    if args.epoch:
+        try:
+            at = integrity.begin_epoch(store.root(args.store))
+        except integrity.Busy as exc:
+            print(f"refused  {exc}")
+            return 2
+        print(f"epoch    {at.isoformat()}: writes from now on are read once committed")
     problems = history.check(source=args.source, store=args.store, repair=args.repair)
     if not problems:
         print("ok       nothing wrong with the store")
@@ -347,7 +362,7 @@ class Command:
 COMMANDS: tuple[Command, ...] = (
     Command("doctor", "what is registered and what is held", doctor),
     Command("verify", "one live round-trip per source", verify),
-    Command("check", "unreadable files, leaked writes, ledger mismatches", check, (repairable,)),
+    Command("check", "unreadable, leaked or uncommitted writes, mismatches", check, (repairable,)),
     Command("horizon", "measure how far back this plan may read", horizon, (one_symbol,)),
     Command(
         "plan",

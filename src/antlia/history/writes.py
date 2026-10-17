@@ -151,7 +151,9 @@ def record(snapshot: Any, *, store: str | Path | None = None) -> int:
     `snapshot.table` held now.
 
     No ledger entry: a recording is a sample of one moment, and there is no
-    complete set of moments for `coverage()` to measure against.
+    complete set of moments for `coverage()` to measure against. It commits
+    itself instead (`store.commit`), right after its rows, so a recording is
+    readable whole or not at all.
     """
     spec = any_spec(snapshot.dataset)
     if spec.name not in RECORDED:
@@ -162,7 +164,12 @@ def record(snapshot: Any, *, store: str | Path | None = None) -> int:
     if spec.name not in src.tables:
         raise ValueError(f"history source {src.name!r} does not keep {spec.name}")
     date_expression = src.projection(spec.name).get("date")
-    return storage.write(base, src.name, spec, snapshot.raw, date_expression)
+    written = storage.write(base, src.name, spec, snapshot.raw, date_expression)
+    table = snapshot.table
+    subject = table.column(spec.subject).to_pylist() if table is not None else []
+    symbol = ",".join(sorted({str(v) for v in subject if v is not None}))
+    storage.commit(base, written, src.name, spec.name, symbol)
+    return written.rows
 
 
 def check(
