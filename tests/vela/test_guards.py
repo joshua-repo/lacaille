@@ -8,6 +8,9 @@ import pytest
 
 from tests.vela.conftest import bar, chain
 from vela.data.guards import (
+    PRICES_ONLY,
+    SPLIT_TABLE,
+    CorporateActionCheck,
     CorporateActionSuspected,
     check_corporate_actions,
     quote_divergence,
@@ -83,3 +86,56 @@ def test_quote_divergence_flags_only_the_outliers() -> None:
     findings = quote_divergence(bars)
     assert [f.date for f in findings] == [DAY1]
     assert "+4.05%" in findings[0].detail
+
+
+# -- antlia's split table (Decision 29) ---------------------------------------
+
+
+def day(i: int) -> dt.date:
+    return dt.date(2026, 1, 2) + dt.timedelta(days=i)
+
+
+def test_a_recorded_split_too_small_for_the_heuristic_is_still_refused():
+    # 5:4 moves price 20%: under the 30% threshold, invisible from prices alone.
+    prices = series([100.0, 80.0, 81.0])
+    assert check_corporate_actions(prices, raises=False) == []
+    with pytest.raises(CorporateActionSuspected, match="records a 1.25:1 split"):
+        check_corporate_actions(prices, splits=[(day(1), 1.25)])
+
+
+def test_a_spin_off_is_named_as_one():
+    (finding,) = check_corporate_actions(
+        series([100.0, 78.0]), splits=[(day(1), 1.281)], raises=False
+    )
+    assert finding.kind == "split" and "likely a spin-off" in finding.detail
+
+
+def test_a_split_only_crosses_the_window_after_its_first_session():
+    prices = series([121.0, 122.0, 120.0])
+    # On the first session every price is already post-split; outside, irrelevant.
+    known = [(day(0), 10.0), (day(-30), 4.0), (day(10), 2.0)]
+    assert check_corporate_actions(prices, splits=known, raises=False) == []
+
+
+def test_a_jump_the_table_explains_is_one_finding_not_two():
+    findings = check_corporate_actions(
+        series([1208.88, 121.79, 120.91]), splits=[(day(1), 10.0)], raises=False
+    )
+    assert [(f.kind, f.date) for f in findings] == [("split", day(1))]
+
+
+def test_a_jump_the_table_does_not_explain_is_still_refused():
+    with pytest.raises(CorporateActionSuspected, match="records nothing on this date"):
+        check_corporate_actions(series([100.0, 60.0]), splits=[])
+
+
+def test_the_check_says_what_it_rested_on():
+    table = CorporateActionCheck(SPLIT_TABLE, splits=((day(1), 10.0),))
+    assert str(table) == "split table (2026-01-03 10:1)"
+    assert table.to_json() == {
+        "checked_with": "split table",
+        "reason": None,
+        "splits": [{"date": "2026-01-03", "ratio": 10.0}],
+    }
+    assert str(CorporateActionCheck(SPLIT_TABLE)) == "split table (none recorded)"
+    assert str(CorporateActionCheck(PRICES_ONLY, reason="not filled")) == "prices only: not filled"

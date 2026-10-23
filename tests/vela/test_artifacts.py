@@ -398,3 +398,14 @@ def test_a_run_is_logged_with_its_directory(run, tmp_path, caplog) -> None:
     out = write_run(result, tmp_path, market=mv, engine=engine, strategy=strategy)
     (record,) = [r for r in caplog.records if getattr(r, "kind", None) == "vela.run"]
     assert record.data == {"path": str(out)}
+
+
+def test_summary_says_which_corporate_action_check_the_data_passed(run) -> None:
+    """Decision 29: "checked against the table" and "guessed from prices" differ."""
+    result, mv, engine, strategy = run
+    s = summary(result, market=mv, engine=engine, strategy=strategy)
+    assert s["data"]["corporate_actions"] == {
+        "checked_with": "not checked",
+        "reason": None,
+        "splits": [],
+    }

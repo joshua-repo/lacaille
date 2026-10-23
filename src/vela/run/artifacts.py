@@ -147,6 +147,9 @@ def summary(
             # restatement rather than editing, so the same code and arguments
             # can read different rows later; this says which ones it read.
             "version": _version(market.version),
+            # Which corporate-action check the window passed: antlia's split
+            # table, or the price heuristic alone, and why.
+            "corporate_actions": market.corporate_actions.to_json(),
             "underlying_move": (
                 result.equity[-1].spot / result.equity[0].spot - 1
                 if len(result.equity) > 1 and result.equity[0].spot
