@@ -108,6 +108,36 @@ type = "forbidden"
 source_modules = ["puppis"]
 forbidden_modules = ["matplotlib", "quantstats"]
 
+# Rule 1: only antlia talks to a vendor. The list is the vendor extras above
+# plus the common HTTP clients; a new vendor extra adds its module here.
+# import-linter sees a module by name, so these hold without the extras.
+[[tool.importlinter.contracts]]
+name = "vela and pictor import no vendor SDK or HTTP client"
+type = "forbidden"
+source_modules = ["vela", "pictor"]
+forbidden_modules = [
+    "ib_async", "ib_insync", "ibapi", "thetadata", "yfinance",
+    "httpx", "requests", "aiohttp", "urllib3", "websockets",
+]
+
+# puppis's broker socket is IBKR's; no other vendor, and no HTTP client.
+[[tool.importlinter.contracts]]
+name = "puppis imports no vendor SDK but IBKR's"
+type = "forbidden"
+source_modules = ["puppis"]
+forbidden_modules = [
+    "thetadata", "yfinance", "httpx", "requests", "aiohttp", "urllib3", "websockets",
+]
+
+# Static imports only: `puppis.ibkr` itself loads ib_async through importlib,
+# and tests/puppis/test_no_market_data.py holds what its socket may ask for.
+[[tool.importlinter.contracts]]
+name = "only puppis.ibkr imports the IBKR SDK"
+type = "forbidden"
+source_modules = ["puppis.broker", "puppis.guard", "puppis.cli"]
+forbidden_modules = ["ib_async", "ib_insync", "ibapi"]
+allow_indirect_imports = true
+
 [[tool.importlinter.contracts]]
 name = "nothing in puppis imports its CLI"
 type = "forbidden"
