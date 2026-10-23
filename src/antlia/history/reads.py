@@ -19,7 +19,16 @@ from typing import Any
 from antlia.history import ingest, ledger, listing, registry
 from antlia.history import store as storage
 from antlia.history.errors import NotCovered
-from antlia.history.types import LISTED, Coverage, Frame, Window, as_date, fetched, merge
+from antlia.history.types import (
+    DATED,
+    LISTED,
+    Coverage,
+    Frame,
+    Window,
+    as_date,
+    fetched,
+    merge,
+)
 from antlia.history.types import table as spec_for
 from antlia.history.types import window as window_for
 from antlia.schema import CALL, PUT
@@ -114,6 +123,12 @@ def _read(
             # fixes it. Naming all of them would produce a hint you cannot run.
             raise NotCovered(spec.name, name, merge(r.window for r in intent.requests), src.name)
 
+    if spec.name not in DATED and "date" in spec.names:
+        # An undated table has no partition to prune by, so its window is an
+        # ordinary predicate on the projected `date`.
+        where = ['"date" BETWEEN ? AND ?', *where]
+        params = [span.start, span.end, *params]
+
     data = storage.read(
         base,
         src.name,
@@ -204,6 +219,110 @@ def rate_daily(
         workers=1,
         where=[],
         params=[],
+    )
+
+
+def _events(
+    table_name: str,
+    symbol: str | Sequence[str],
+    start: str | dt.date,
+    end: str | dt.date,
+    **kw: Any,
+) -> Any:
+    return _read(table_name, symbol, start, end, workers=1, where=[], params=[], **kw)
+
+
+def splits(
+    symbol: str | Sequence[str],
+    start: str | dt.date,
+    end: str | dt.date,
+    *,
+    source: str | None = None,
+    fetch: bool | None = None,
+    frame: Frame = "arrow",
+    store: str | Path | None = None,
+    latest: bool = True,
+    as_of: dt.datetime | None = None,
+) -> Any:
+    """Splits with an ex-date in the window, one row each.
+
+    `ratio` is new shares per old. From Yahoo it is a price adjustment factor,
+    so a spin-off appears here too, as a non-integer ratio (GE 2023: 1.281).
+    """
+    return _events(
+        "split",
+        symbol,
+        start,
+        end,
+        source=source,
+        fetch=fetch,
+        frame=frame,
+        store=store,
+        latest=latest,
+        as_of=as_of,
+    )
+
+
+def dividends(
+    symbol: str | Sequence[str],
+    start: str | dt.date,
+    end: str | dt.date,
+    *,
+    source: str | None = None,
+    fetch: bool | None = None,
+    frame: Frame = "arrow",
+    store: str | Path | None = None,
+    latest: bool = True,
+    as_of: dt.datetime | None = None,
+) -> Any:
+    """Dividends with an ex-date in the window, in the listing's `currency`.
+
+    Yahoo states every amount adjusted for the splits since, and re-adjusts
+    after each new one; a refresh appends that, and `as_of` reads an earlier
+    fetch's amounts.
+    """
+    return _events(
+        "dividend",
+        symbol,
+        start,
+        end,
+        source=source,
+        fetch=fetch,
+        frame=frame,
+        store=store,
+        latest=latest,
+        as_of=as_of,
+    )
+
+
+def earnings(
+    symbol: str | Sequence[str],
+    start: str | dt.date,
+    end: str | dt.date,
+    *,
+    source: str | None = None,
+    fetch: bool | None = None,
+    frame: Frame = "arrow",
+    store: str | Path | None = None,
+    latest: bool = True,
+    as_of: dt.datetime | None = None,
+) -> Any:
+    """Reported earnings announcements in the window: when, and the EPS surprise.
+
+    Only announcements old enough to be fixed; an upcoming date moves, and is
+    not here. An ETF has none, and reads as an empty frame.
+    """
+    return _events(
+        "earnings",
+        symbol,
+        start,
+        end,
+        source=source,
+        fetch=fetch,
+        frame=frame,
+        store=store,
+        latest=latest,
+        as_of=as_of,
     )
 
 
@@ -439,11 +558,14 @@ __all__ = [
     "ENV_FETCH",
     "coverage",
     "default_fetch",
+    "dividends",
+    "earnings",
     "equity_eod",
     "ingests",
     "option_eod",
     "option_quotes",
     "rate_daily",
+    "splits",
     "symbols",
 ]
 

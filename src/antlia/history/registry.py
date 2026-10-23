@@ -27,6 +27,7 @@ from antlia.history.store import root
 _BUILTIN: dict[str, str] = {
     "thetadata": "antlia.history.thetadata:ThetaDataHistory",
     "fred": "antlia.history.fred:FredHistory",
+    "yfinance": "antlia.history.yfinance:YFinanceHistory",
     "ibkr": "antlia.history.recorded:IBKR",
 }
 

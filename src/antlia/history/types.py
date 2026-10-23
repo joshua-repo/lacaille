@@ -142,12 +142,84 @@ RATE_DAILY = Dataset(
     provenance=PROVENANCE,
 )
 
+#: Corporate events about an equity. Few rows per symbol across decades, so
+#: they are listings about a symbol (like `expirations`), not dated tables.
+SPLIT = Dataset(
+    name="split",
+    asset=Asset.EQ,
+    key=("date", "symbol"),
+    columns=(
+        Column("date", "DATE", "the ex-date, New York"),
+        *IDENTITY[Asset.EQ],
+        Column(
+            "ratio",
+            "DOUBLE",
+            "new shares per old (10.0; 0.125 for a 1:8 reverse). From Yahoo this is a price "
+            "adjustment factor: spin-offs appear here too, as non-integer ratios",
+        ),
+    ),
+    doc="One row per split (or adjustment event) per symbol.",
+    provenance=PROVENANCE,
+)
+
+DIVIDEND = Dataset(
+    name="dividend",
+    asset=Asset.EQ,
+    key=("date", "symbol"),
+    columns=(
+        Column("date", "DATE", "the ex-date, New York"),
+        *IDENTITY[Asset.EQ],
+        Column(
+            "amount",
+            "DOUBLE",
+            "per share, as the source states it -- Yahoo adjusts it for every split since",
+        ),
+        Column("currency", "VARCHAR", "the listing's currency, which the amount is in"),
+    ),
+    doc="One row per dividend per symbol.",
+    provenance=PROVENANCE,
+)
+
+EARNINGS = Dataset(
+    name="earnings",
+    asset=Asset.EQ,
+    key=("date", "symbol"),
+    columns=(
+        Column("date", "DATE", "the announcement date, New York"),
+        *IDENTITY[Asset.EQ],
+        Column(
+            "stamp",
+            "TIMESTAMP WITH TIME ZONE",
+            "the announcement time; before or after the open is in it",
+        ),
+        Column("eps_estimate", "DOUBLE", "consensus EPS, as the source states it"),
+        Column(
+            "eps_reported",
+            "DOUBLE",
+            "reported EPS -- Yahoo adjusts it for later splits, then rounds to cents",
+        ),
+        Column("surprise", "DOUBLE", "reported against estimate, a decimal (0.0948 is 9.48%)"),
+    ),
+    doc="One row per reported earnings announcement per symbol.",
+    provenance=PROVENANCE,
+)
+
 #: Live option snapshots, kept. Same columns as `live.option_chain()` returns,
 #: plus provenance -- a recording is a live answer frozen, nothing more.
 OPTION_QUOTE_RECORDED = dataclasses.replace(OPTION_QUOTE, provenance=PROVENANCE)
 
 TABLES: dict[str, TableSpec] = {
-    t.name: t for t in (EQUITY_EOD, OPTION_EOD, EXPIRATIONS, RATE_DAILY, OPTION_QUOTE_RECORDED)
+    t.name: t
+    for t in (
+        EQUITY_EOD,
+        OPTION_EOD,
+        EXPIRATIONS,
+        RATE_DAILY,
+        SPLIT,
+        DIVIDEND,
+        EARNINGS,
+        OPTION_QUOTE_RECORDED,
+    )
 }
 
 #: Tables laid out one directory per session date. `expirations` is not one of
