@@ -345,7 +345,14 @@ def _one(
         return ledger.Entry(
             src.name, spec.name, symbol, request.scope.key, request.window, 0, ledger.EMPTY
         )
-    rows = store.write(base, src.name, spec, frame, date_expression)
+    written = store.write(base, src.name, spec, frame, date_expression)
     return ledger.Entry(
-        src.name, spec.name, symbol, request.scope.key, request.window, rows, ledger.OK
+        src.name,
+        spec.name,
+        symbol,
+        request.scope.key,
+        request.window,
+        written.rows,
+        ledger.OK,
+        write_id=written.write_id,
     )

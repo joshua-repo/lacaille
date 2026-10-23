@@ -61,6 +61,9 @@ SCHEMA = pa.schema(
         ("status", pa.string()),
         ("ingested_at", pa.timestamp("us", tz="UTC")),
         ("detail", pa.string()),
+        # The write this entry commits; null for `empty` and `denied`, and
+        # absent from files written before write ids (see `store`).
+        ("write_id", pa.string()),
     ]
 )
 
@@ -83,6 +86,8 @@ class Entry:
     rows: int
     status: str
     detail: str = ""
+    #: The `store.write` whose rows this entry makes readable.
+    write_id: str | None = None
 
     def __str__(self) -> str:
         where = f"{self.symbol}" + (f"/{self.scope}" if self.scope else "")
@@ -106,6 +111,7 @@ def record(base: Path, entries: Sequence[Entry], *, at: dt.datetime | None = Non
             "status": [e.status for e in entries],
             "ingested_at": [stamp] * len(entries),
             "detail": [e.detail for e in entries],
+            "write_id": [e.write_id for e in entries],
         },
         schema=SCHEMA,
     )
@@ -129,13 +135,15 @@ def _query(base: Path, sql: str, params: Sequence[object]) -> list[tuple[Any, ..
     Every reader here wants the same three things -- is there a file, open a
     connection, close it again -- and an empty ledger is not an error worth
     surfacing: it means nothing has been asked for. `?` in `sql` binds the
-    glob, so a caller writes only its own predicates.
+    glob, so a caller writes only its own predicates. `read_parquet(?)` in it
+    is read by name, since ledger files from before `write_id` lack it.
     """
     directory = ledger_dir(base)
     if not directory.exists() or not any(directory.glob("*.parquet")):
         return []
     con = connect()
     try:
+        sql = sql.replace("read_parquet(?)", "read_parquet(?, union_by_name=true)")
         return con.execute(sql, [str(directory / "*.parquet"), *params]).fetchall()
     finally:
         con.close()
@@ -190,15 +198,27 @@ def listed_at(base: Path, source: str, symbol: str) -> dt.date | None:
     return max((w.end for w in settled), default=None)
 
 
-def rows_for(base: Path, source: str, table: str, symbol: str) -> int:
-    """Rows this ledger says were ingested. A cross-check on the store, not a source of truth."""
+def rows_for(base: Path, source: str, table: str, symbol: str, *, legacy: bool = False) -> int:
+    """Rows this ledger says were ingested. A cross-check on the store, not a source of truth.
+
+    `legacy=True` counts only entries without a write id: what `integrity`
+    compares with files from before write ids, which nothing else can match.
+    """
+    where = 'source = ? AND "table" = ? AND symbol = ?'
+    if legacy and _has_write_ids(base):
+        where += " AND write_id IS NULL"
     total = _query(
         base,
-        "SELECT COALESCE(SUM(rows), 0) FROM read_parquet(?) "
-        'WHERE source = ? AND "table" = ? AND symbol = ?',
+        f"SELECT COALESCE(SUM(rows), 0) FROM read_parquet(?) WHERE {where}",
         [source, table, symbol],
     )
     return int(total[0][0]) if total else 0
+
+
+def _has_write_ids(base: Path) -> bool:
+    """Whether any ledger file has the column, so a predicate on it binds."""
+    rows = _query(base, "DESCRIBE SELECT * FROM read_parquet(?)", [])
+    return any(r[0] == "write_id" for r in rows)
 
 
 def symbols(base: Path, source: str, table: str) -> list[str]:

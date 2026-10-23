@@ -93,7 +93,7 @@ def test_the_projection_normalises_the_vendor_frame(tmp_path):
     written = store.write(
         tmp_path, src.name, OPTION_EOD, vendor_option_frame(), src.projection("option_eod")["date"]
     )
-    assert written == 2
+    assert written.rows == 2
 
     out = store.read(tmp_path, src.name, OPTION_EOD, src.projection("option_eod"))
     rows = out.to_pydict()
