@@ -325,6 +325,7 @@ def _header(args: argparse.Namespace, market: MarketView) -> str:
         f"\n{args.symbol}  {first} .. {last}  ({len(market.sessions)} sessions, "
         f"underlying {move:+.1%})\n"
         f"  data {market.version}\n"
+        f"  corporate actions: {market.corporate_actions}\n"
         f"  {args.right} vertical, short at {args.moneyness:g}x spot, ${args.width:g} wide, "
         f"{args.entry_dte[0]}-{args.entry_dte[1]} DTE\n"
         f"  fills cross {args.haircut:g} half-spreads at ${args.commission:g}/contract; "

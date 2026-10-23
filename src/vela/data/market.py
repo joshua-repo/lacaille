@@ -28,7 +28,13 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from vela.data.guards import CoverageIncomplete
+from vela.data.guards import (
+    NOT_CHECKED,
+    PRICES_ONLY,
+    SPLIT_TABLE,
+    CorporateActionCheck,
+    CoverageIncomplete,
+)
 from vela.data.snapshot import ChainSnapshot, SpotBar
 
 if TYPE_CHECKING:
@@ -160,6 +166,10 @@ class MarketView:
     _bars: dict[dt.date, SpotBar]
     _chains: dict[dt.date, ChainSnapshot]
     version: DataVersion = field(default_factory=lambda: DataVersion(tables={}))
+    #: Which corporate-action check the window passed, and what it saw.
+    corporate_actions: CorporateActionCheck = field(
+        default_factory=lambda: CorporateActionCheck(NOT_CHECKED)
+    )
     _enricher: Enricher | None = None
     #: Solved lazily, per session, and kept. Solving the whole window up front
     #: costs seconds a run that never asks for a greek should not pay.
@@ -196,7 +206,10 @@ class MarketView:
         `ANTLIA_HISTORY_FETCH=0` does process-wide.
 
         `guard=True` runs `check_corporate_actions` and refuses to return a
-        window that crosses a split. Turning it off is a deliberate act.
+        window that crosses a split. It reads antlia's `split` table under the
+        same `fetch` policy, and falls back to the price heuristic when the
+        table cannot answer; `corporate_actions` says which. Turning it off is
+        a deliberate act.
 
         `verify=True` asks antlia whether it can vouch for the window, which
         is a **stronger question than whether the read succeeded**: a read
@@ -233,10 +246,16 @@ class MarketView:
             )
             chains = _chains_from_arrow(table, symbol)
 
+        check = CorporateActionCheck(NOT_CHECKED)
         if guard:
             from vela.data.guards import check_corporate_actions
 
-            check_corporate_actions([bars[d] for d in sessions], chains=chains or None)
+            check = split_check(symbol, start, end, store=store, fetch=fetch, as_of=as_of)
+            check_corporate_actions(
+                [bars[d] for d in sessions],
+                chains=chains or None,
+                splits=check.splits if check.checked_with == SPLIT_TABLE else None,
+            )
 
         return cls(
             symbol=symbol,
@@ -246,10 +265,12 @@ class MarketView:
             version=_read_version(
                 symbol,
                 options=options,
+                splits=check.checked_with == SPLIT_TABLE,
                 store=store,
                 as_of=as_of,
                 verified=verify and as_of is None,
             ),
+            corporate_actions=check,
             _enricher=enrich,
         )
 
@@ -349,10 +370,50 @@ def data_failure(exc: BaseException) -> str | None:
     return None
 
 
+def split_check(
+    symbol: str,
+    start: str | dt.date,
+    end: str | dt.date,
+    *,
+    store: str | Path | None = None,
+    fetch: bool | None = None,
+    as_of: dt.datetime | None = None,
+) -> CorporateActionCheck:
+    """antlia's splits for the window, or why the guard has only prices to go on.
+
+    A store that does not cover the window, a fetch that failed or a missing
+    `yfinance` extra is a fallback, said out loud, not a refusal: the price
+    heuristic still runs, as it did before the table existed. Anything else
+    is a bug and raises.
+    """
+    from antlia import history
+    from antlia.auth.errors import AuthError
+    from antlia.history.errors import IngestFailed, NotCovered
+
+    try:
+        table = history.splits(symbol, start, end, store=store, fetch=fetch, as_of=as_of)
+    except NotCovered:
+        return CorporateActionCheck(
+            PRICES_ONLY,
+            reason=(
+                "antlia's split table does not cover the window "
+                f"(antlia history fill split {symbol} --start {start} --end {end})"
+            ),
+        )
+    except (IngestFailed, AuthError) as exc:
+        return CorporateActionCheck(
+            PRICES_ONLY, reason=f"the split table could not be filled: {type(exc).__name__}: {exc}"
+        )
+    rows = table.select(["date", "ratio"]).to_pylist()
+    splits = tuple(sorted((r["date"], float(r["ratio"])) for r in rows))
+    return CorporateActionCheck(SPLIT_TABLE, splits=splits)
+
+
 def _read_version(
     symbol: str,
     *,
     options: bool,
+    splits: bool = False,
     store: str | Path | None,
     as_of: dt.datetime | None,
     verified: bool,
@@ -365,7 +426,7 @@ def _read_version(
     """
     from antlia import history
 
-    tables = ["equity_eod"] + (["option_eod"] if options else [])
+    tables = ["equity_eod"] + (["option_eod"] if options else []) + (["split"] if splits else [])
     found: dict[str, dt.datetime | None] = {}
     for table in tables:
         try:

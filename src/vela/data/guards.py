@@ -5,8 +5,8 @@ antlia's rule is that `raw/` holds what the vendor said, unrepaired, and that
 the consumer". This module is where Vela makes those calls.
 
 The corporate-action guard exists because of a specific, measured hazard.
-Prices are **unadjusted**, antlia ships no corporate-actions table, and
-ThetaData 1.0.x exposes no endpoint for one. Across NVDA's 10:1 split on
+Prices are **unadjusted**, and ThetaData 1.0.x exposes no corporate-actions
+endpoint. Across NVDA's 10:1 split on
 2024-06-10 -- inside the free plan's own window -- the series does this:
 
     NVDA  2024-06-07  close 1208.88
@@ -16,6 +16,13 @@ and *nothing warns you*. A backtest that runs over it produces a return series
 that is wrong and completely plausible. So the guard's job is not to classify
 perfectly; it is to **stop and make a human look**, because a loud failure is
 strictly better than a quiet wrong number.
+
+antlia's `split` table (from Yahoo) makes the guard exact where it is
+filled: a recorded split is a finding whatever its size, which the price
+heuristic cannot promise -- a 5:4 split moves price 20%, and Yahoo records a
+spin-off as a split with a non-integer factor (GE 2023: 1.281, a 22% move).
+Where the table is not filled the heuristic runs alone, and the result says
+which check it ran (`CorporateActionCheck`).
 """
 
 from __future__ import annotations
@@ -66,6 +73,40 @@ class CorporateActionSuspected(GuardError):
     """An unadjusted price series appears to cross a split or similar event."""
 
 
+#: `CorporateActionCheck.checked_with`: what the guard could see.
+SPLIT_TABLE = "split table"
+PRICES_ONLY = "prices only"
+NOT_CHECKED = "not checked"
+
+
+@dataclass(frozen=True, slots=True)
+class CorporateActionCheck:
+    """Which corporate-action check a run had, and what it saw.
+
+    "Checked against antlia's split table" and "guessed from prices" are
+    different claims, so every result carries which one it rests on.
+    `splits` is what the table held for the window, `(ex-date, ratio)`, ratio
+    in new shares per old; `reason` says why it fell back to prices.
+    """
+
+    checked_with: str
+    reason: str | None = None
+    splits: tuple[tuple[dt.date, float], ...] = ()
+
+    def __str__(self) -> str:
+        if self.checked_with == SPLIT_TABLE:
+            seen = ", ".join(f"{d} {_describe_split(r)}" for d, r in self.splits) or "none recorded"
+            return f"{SPLIT_TABLE} ({seen})"
+        return f"{self.checked_with}: {self.reason}" if self.reason else self.checked_with
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "checked_with": self.checked_with,
+            "reason": self.reason,
+            "splits": [{"date": d.isoformat(), "ratio": r} for d, r in self.splits],
+        }
+
+
 @dataclass(frozen=True, slots=True)
 class GuardFinding:
     kind: str
@@ -88,10 +129,19 @@ def check_corporate_actions(
     bars: Sequence[SpotBar],
     *,
     chains: Mapping[dt.date, ChainSnapshot] | None = None,
+    splits: Sequence[tuple[dt.date, float]] | None = None,
     threshold: float = 0.30,
     raises: bool = True,
 ) -> list[GuardFinding]:
-    """Findings for every session-over-session move large enough to be a split.
+    """Findings for every recorded split inside the window, and every
+    session-over-session move large enough to be one.
+
+    `splits` is antlia's split table for the window, `(ex-date, ratio)`, or
+    None when it is not available. A recorded split crosses the window when
+    its ex-date falls after the first session and on or before the last; it
+    is a finding whatever its size. A large move on a date the table records
+    nothing for is still a finding: a real move or a missing event, and
+    either way a human looks.
 
     `threshold` is a *fraction*, applied to `close_t / close_{t-1} - 1`. The
     default of 0.30 is chosen so the guard fires on every real split (the
@@ -109,8 +159,16 @@ def check_corporate_actions(
     `raises=False`, which is how a caller asks to inspect rather than run.
     """
     findings: list[GuardFinding] = []
+    recorded: set[dt.date] = set()
+    if splits is not None and bars:
+        first, last = bars[0].date, bars[-1].date
+        for day, ratio in sorted(splits):
+            if first < day <= last:
+                recorded.add(day)
+                findings.append(GuardFinding("split", day, _recorded_detail(ratio)))
+
     for prev, cur in zip(bars, bars[1:], strict=False):
-        if prev.close <= 0 or cur.close <= 0:
+        if cur.date in recorded or prev.close <= 0 or cur.close <= 0:
             continue
         ratio = cur.close / prev.close
         if abs(ratio - 1) <= threshold:
@@ -129,13 +187,15 @@ def check_corporate_actions(
         confirmation = _confirm_with_strikes(chains, prev.date, cur.date, ratio)
         if confirmation:
             detail += f"; {confirmation}"
+        if splits is not None:
+            detail += "; antlia's split table records nothing on this date"
 
         findings.append(GuardFinding("corporate_action", cur.date, detail))
 
+    findings.sort(key=lambda f: f.date)
     if findings and raises:
         raise CorporateActionSuspected(
-            "prices are unadjusted and antlia ships no corporate-actions table, so "
-            "this window cannot be backtested as-is:\n  "
+            "prices are unadjusted, so this window cannot be backtested as-is:\n  "
             + "\n  ".join(str(f) for f in findings)
             + "\nNarrow the window past the event, or pass raises=False to inspect."
         )
@@ -144,6 +204,18 @@ def check_corporate_actions(
 
 def _describe(ratio: float) -> str:
     return f"{1 / ratio:g}:1" if ratio < 1 else f"1:{ratio:g}"
+
+
+def _describe_split(ratio: float) -> str:
+    """A split ratio (new shares per old) as people write it: 10:1, 1:8."""
+    return f"{ratio:g}:1" if ratio >= 1 else f"1:{1 / ratio:g}"
+
+
+def _recorded_detail(ratio: float) -> str:
+    detail = f"antlia's split table records a {_describe_split(ratio)} split (ratio {ratio:g})"
+    if _nearest_split_ratio(ratio) is None:
+        detail += "; no common split has that ratio -- likely a spin-off or special distribution"
+    return detail
 
 
 def _confirm_with_strikes(
