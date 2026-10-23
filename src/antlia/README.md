@@ -18,7 +18,7 @@ history row for the same instrument carry the same identity columns
 
 | asset class | `history` | `live` |
 |---|---|---|
-| eq | `equity_eod` (ThetaData) | — |
+| eq | `equity_eod` (ThetaData); `split`, `dividend`, `earnings` (Yahoo) | — |
 | option | `option_eod`, `expirations` (ThetaData); `option_quote` (recorded) | `live.option_chain()` (IBKR) |
 | fx | — | `live.fx` (Yahoo, then the ECB fixing) |
 | rate | `rate_daily` (FRED) | — |
@@ -360,10 +360,16 @@ history.equity_eod(["AAPL", "MSFT"], "2026-08-17", "2026-08-28")
 
 # Interest rates, by antlia's series name: annualised decimals (0.0422 = 4.22%).
 history.rate_daily(["UST_3M", "SOFR"], "2026-01-01", "2026-09-30")
+
+# Corporate events, by ex-date or announcement date.
+history.splits("NVDA", "2000-01-01", "2026-10-16")
+history.dividends("AAPL", "2020-01-01", "2026-10-16")
+history.earnings("NVDA", "2020-01-01", "2026-10-16")
 ```
 
 Naming no source reaches the first one that serves the table: ThetaData for
-`equity_eod` and `option_eod`, FRED for `rate_daily`.
+`equity_eod` and `option_eod`, FRED for `rate_daily`, Yahoo for `split`,
+`dividend` and `earnings`.
 
 Reads return a **`pyarrow.Table`**; `frame="pandas"` or `frame="polars"`
 converts, and imports that library only when you ask for it.
@@ -501,10 +507,11 @@ it spends a metered budget faster and that is your call.
 
 ```bash
 antlia history check [--repair]
+antlia history check --epoch     # once, with every writer stopped
 ```
 
 `check` asks whether the **store is telling the truth about itself** — never
-whether the numbers in it are any good. Three faults, and they are different:
+whether the numbers in it are any good. The faults are different:
 
 - **An unreadable file.** The worst, because the reader unions the whole glob to
   align schemas: one truncated file makes *every* date in that table unreadable,
@@ -515,13 +522,22 @@ whether the numbers in it are any good. Three faults, and they are different:
 - **An expiration listing older than the option data beside it** -- the
   store-wide form of the coverage rule above: sessions were fetched that the
   listing had never heard of.
+- **An uncommitted write**: files no ledger entry names, which is what a kill
+  between the write and the ledger flush leaves. In a store with an epoch (see
+  below) no read ever opened them, so `--repair` deletes them once they are an
+  hour old, and the next fill fetches that window again.
 - **A count mismatch** between what the ledger says was fetched and what is on
-  disk. The direction tells you what happened: *store < ledger* means rows were
-  lost after being recorded; *store > ledger* means rows were written and never
-  recorded, which is what a `SIGTERM` between the write and the flush produces.
+  disk, compared per write. *store < ledger* means rows were lost after being
+  recorded. Files from before write ids are counted per symbol, and there
+  *store > ledger* means rows were written and never recorded.
 
 Writes are staged and renamed into place, so a killed process leaves whole files
-or none. `check` finds damage from anything that got there another way.
+or none. **A write is readable once its ledger entry names it** (a recording,
+once its `commits/` row does), so one request's rows appear all at once or not
+at all, and `as_of` compares that commit time. This holds from the store's
+**epoch**: `check --epoch` sets it once, and refuses while anything wrote in the
+last ten minutes. Files from before it are read as they always were, and a store
+without one reads every file, as before.
 
 ### Completeness, not quality
 
@@ -605,6 +621,29 @@ named by antlia -- `UST_1M`, `UST_3M`, `UST_6M`, `UST_1Y`, `UST_2Y`, `UST_10Y`
 (Treasury constant maturity), `TBILL_3M` (discount basis), `SOFR`, `EFFR` -- and
 mapped to FRED's ids inside the adapter. `raw/` keeps FRED's observations as
 sent, `"."` for a missing value included; that reads back as NULL, not zero.
+
+### Yahoo, for splits, dividends and earnings
+
+`split`, `dividend` and `earnings` come from Yahoo through yfinance (the
+`yfinance` extra, no key). Three things to know before using them:
+
+- **Yahoo restates history after every split.** Dividends and EPS are stated
+  adjusted for every split since (AAPL's August 2012 dividend reads 0.094643, not
+  the $2.65 paid), and EPS is then rounded to cents, so old EPS figures can read
+  0.01. After a new split, `fill(..., refresh=True)` appends the re-adjusted
+  rows, and `as_of` still reads the earlier fetch.
+- **A `split` is Yahoo's price adjustment factor.** Reverse splits are ratios
+  below one (GE 2021: 0.125), and **spin-offs appear too**, as non-integer
+  ratios (GE: 1.04 in 2019, 1.281 in 2023, 1.253 in 2024). Nothing in the data
+  tells them apart.
+- **Only fixed earnings are here.** A day settles three business days after an
+  announcement, once the reported EPS is in. Upcoming dates move, so they are
+  not part of this table. An ETF has no earnings and reads as an empty frame.
+
+Every request first asks Yahoo for a few days of prices: an unknown symbol, a
+delisted one, or Yahoo refusing all look like "no events", so an empty answer is
+only recorded once Yahoo is shown to be answering for that symbol. A delisted
+symbol therefore fails, saying so.
 
 ### What this data is, and is not
 

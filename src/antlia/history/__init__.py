@@ -50,12 +50,15 @@ from antlia.history.listing import expirations
 from antlia.history.reads import (
     ENV_FETCH,
     coverage,
+    dividends,
+    earnings,
     equity_eod,
     ingests,
     option_eod,
     option_quotes,
     rate_daily,
     recordings,
+    splits,
     symbols,
 )
 from antlia.history.registry import chain, register, source, unregister
@@ -87,6 +90,8 @@ __all__ = [
     "chain",
     "check",
     "coverage",
+    "dividends",
+    "earnings",
     "equity_eod",
     "expirations",
     "fill",
@@ -100,6 +105,7 @@ __all__ = [
     "recordings",
     "register",
     "source",
+    "splits",
     "symbols",
     "types",
     "unregister",
