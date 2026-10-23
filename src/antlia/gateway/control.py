@@ -13,9 +13,13 @@ the reader can compare it with what the gateway is actually showing.
 
 from __future__ import annotations
 
+import logging
+
 from antlia.gateway import registry
 from antlia.gateway.base import RESTART
 from antlia.gateway.errors import ControlUnavailable
+
+log = logging.getLogger(__name__)
 
 
 def command(source: str, text: str, profile: str | None = None) -> str:
@@ -31,7 +35,14 @@ def command(source: str, text: str, profile: str | None = None) -> str:
         raise ControlUnavailable(
             source, f"{source} has no gateway -- there is nothing to send a command to"
         )
-    return gateway.command(text, profile)
+    data = {"source": source, "profile": profile, "command": text}
+    try:
+        reply = gateway.command(text, profile)
+    except Exception as exc:
+        log.warning(f"{source} {text}: {exc}", extra={"kind": "gateway.command", "data": data})
+        raise
+    log.info(f"{source} {text}: {reply}", extra={"kind": "gateway.command", "data": data})
+    return reply
 
 
 def restart(source: str, profile: str | None = None) -> str:

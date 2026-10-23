@@ -24,6 +24,7 @@ import csv
 import datetime as dt
 import itertools
 import json
+import logging
 import math
 import os
 import subprocess
@@ -37,6 +38,8 @@ from vela.engine.results import Result
 from vela.metrics.curve import curve_stats
 from vela.metrics.trades import trade_stats
 from vela.strategy.base import Strategy
+
+log = logging.getLogger(__name__)
 
 TRADE_COLUMNS = (
     "position_id",
@@ -95,6 +98,8 @@ def write_run(
         )
         + "\n"
     )
+    # The event log points at the run; the folder stays its only copy (root rule 9).
+    log.info(f"wrote {out}", extra={"kind": "vela.run", "data": {"path": str(out)}})
     return out
 
 

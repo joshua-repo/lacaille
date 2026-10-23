@@ -70,7 +70,7 @@ dev = [
 [project.scripts]
 antlia = "antlia.cli:main"
 vela = "vela.run.cli:main"
-pictor = "pictor.cli:app"
+pictor = "pictor.cli:main"
 puppis = "puppis.cli:main"
 
 [build-system]
@@ -167,7 +167,7 @@ forbidden_modules = ["vela.run"]
 [[tool.importlinter.contracts]]
 name = "nothing in pictor imports its CLI"
 type = "forbidden"
-source_modules = ["pictor.charts", "pictor.publish", "pictor.watchlist"]
+source_modules = ["pictor.charts", "pictor.publish", "pictor.status", "pictor.watchlist"]
 forbidden_modules = ["pictor.cli"]
 
 # Listed module by module, because each area keeps its `cli` beside the code

@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import logging
 import threading
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -47,6 +49,17 @@ class _Entry:
 
 _pool: dict[tuple[Any, ...], _Entry] = {}
 _pool_lock = threading.RLock()
+
+#: Every session opened, refused or dropped, for the event log (root rule 9).
+#: This module is the one place a session is made, so it is the one place
+#: connectivity is logged.
+log = logging.getLogger(__name__)
+
+
+def _note(level: int, kind: str, msg: str, source: str, profile: str | None, **data: Any) -> None:
+    log.log(
+        level, msg, extra={"kind": kind, "data": {"source": source, "profile": profile, **data}}
+    )
 
 
 def credential(source: str, profile: str | None = None, **overrides: Any) -> Credential:
@@ -79,6 +92,13 @@ def _open(
             if entry.refcount == 0:
                 _safe_disconnect(provider, entry.handle)
                 del _pool[key]
+                _note(
+                    logging.WARNING,
+                    "auth.stale",
+                    f"{source} session went dead; reconnecting",
+                    source,
+                    cred.profile,
+                )
             else:
                 return key, entry
 
@@ -86,14 +106,35 @@ def _open(
         # vendor ceilings are a property of the user's plan, not of the code.
         rate = cred.get("rate_limit") or provider.spec.rate
         limiter = limiter_for(source, cred.profile, rate, provider.spec.burst)
+        started = time.monotonic()
         try:
-            handle = provider.connect(cred, limiter)
-        except AuthError:
-            # Already precise -- a missing extra or a named connection failure
-            # must not be reworded into a generic one.
+            try:
+                handle = provider.connect(cred, limiter)
+            except AuthError:
+                # Already precise -- a missing extra or a named connection failure
+                # must not be reworded into a generic one.
+                raise
+            except Exception as exc:  # adapter bugs and raw SDK errors alike
+                raise ConnectionFailed(source, f"{type(exc).__name__}: {exc}") from exc
+        except AuthError as exc:
+            _note(
+                logging.WARNING,
+                "auth.connect_failed",
+                f"{source}: {exc}",
+                source,
+                cred.profile,
+                error=type(exc).__name__,
+                seconds=round(time.monotonic() - started, 3),
+            )
             raise
-        except Exception as exc:  # adapter bugs and raw SDK errors alike
-            raise ConnectionFailed(source, f"{type(exc).__name__}: {exc}") from exc
+        _note(
+            logging.INFO,
+            "auth.connect",
+            f"{source} connected",
+            source,
+            cred.profile,
+            seconds=round(time.monotonic() - started, 3),
+        )
 
         entry = _Entry(handle=handle, provider=provider, limiter=limiter)
         _pool[key] = entry
@@ -149,8 +190,21 @@ def verify(source: str, profile: str | None = None, **overrides: Any) -> str:
     Uses the pool like any other caller, so verifying a source you are about to
     read costs no extra connection.
     """
-    with session(source, profile, **overrides) as handle:
-        return registry.get(source).verify(handle)
+    try:
+        with session(source, profile, **overrides) as handle:
+            note = registry.get(source).verify(handle)
+    except Exception as exc:
+        _note(
+            logging.WARNING,
+            "auth.verify_failed",
+            f"{source}: {exc}",
+            source,
+            profile,
+            error=type(exc).__name__,
+        )
+        raise
+    _note(logging.INFO, "auth.verify", f"{source}: {note}", source, profile)
+    return note
 
 
 def limiter(source: str, profile: str | None = None) -> Limiter:
@@ -195,6 +249,7 @@ def close(source: str, profile: str | None = None) -> int:
             _safe_disconnect(entry.provider, entry.handle)
             del _pool[key]
             closed += 1
+            _note(logging.INFO, "auth.disconnect", f"{key[0]} closed", key[0], key[1])
     return closed
 
 
@@ -205,6 +260,7 @@ def close_all() -> int:
         for key in keys:
             entry = _pool.pop(key)
             _safe_disconnect(entry.provider, entry.handle)
+            _note(logging.INFO, "auth.disconnect", f"{key[0]} closed", key[0], key[1])
         return len(keys)
 
 

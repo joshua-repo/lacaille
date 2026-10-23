@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib
+import logging
 from types import ModuleType
 from typing import Any
 
@@ -31,6 +32,8 @@ from puppis.guard import require_paper
 #: Below antlia's auto-allocated range (900+). Two puppis processes on one
 #: gateway would evict each other; give a second one its own id.
 CLIENT_ID = 100
+
+log = logging.getLogger(__name__)
 
 
 def load_sdk() -> ModuleType:
@@ -74,17 +77,25 @@ class IbkrBroker:
             timeout=self.timeout,
             fetchFields=sdk.StartupFetchNONE,
         )
+        accounts = list(ib.managedAccounts())
+        data = {"profile": self.profile, "client_id": self.client_id, "accounts": accounts}
         try:
-            require_paper(list(ib.managedAccounts()))
-        except Exception:
+            require_paper(accounts)
+        except Exception as exc:
             ib.disconnect()
+            log.error(f"refused: {exc}", extra={"kind": "puppis.not_paper", "data": data})
             raise
         self.ib = ib
+        log.info(f"connected {', '.join(accounts)}", extra={"kind": "puppis.connect", "data": data})
 
     def close(self) -> None:
         if self.ib is not None:
             self.ib.disconnect()
             self.ib = None
+            log.info(
+                "disconnected",
+                extra={"kind": "puppis.disconnect", "data": {"profile": self.profile}},
+            )
 
     def __enter__(self) -> IbkrBroker:
         self.connect()

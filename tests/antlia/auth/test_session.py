@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 
 import pytest
 
@@ -287,3 +288,32 @@ def test_verify_reuses_the_pooled_connection(verifying):
 def test_verify_defaults_to_the_providers_own_answer(fake):
     """A source that defines no check says so rather than claiming success."""
     assert "no verification defined" in auth.verify("fake")
+
+
+def logged(caplog):
+    return [(r.kind, r.data["source"]) for r in caplog.records if hasattr(r, "kind")]
+
+
+def test_a_session_is_logged_when_it_opens_and_when_it_closes(fake, caplog):
+    caplog.set_level(logging.INFO, logger="antlia")
+    with auth.session("fake"):
+        pass
+    with auth.session("fake"):  # pooled: no second connect
+        pass
+    auth.close("fake")
+    assert logged(caplog) == [("auth.connect", "fake"), ("auth.disconnect", "fake")]
+    assert caplog.records[0].data["profile"] == "live"
+
+
+def test_a_refused_connection_is_logged_then_raised(fake, caplog, monkeypatch):
+    caplog.set_level(logging.INFO, logger="antlia")
+
+    def refuse(cred, limiter):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(fake, "connect", refuse)
+    with pytest.raises(ConnectionFailed), auth.session("fake"):
+        pass
+    (record,) = caplog.records
+    assert (record.kind, record.levelname) == ("auth.connect_failed", "WARNING")
+    assert record.data["error"] == "ConnectionFailed" and "connection refused" in record.msg

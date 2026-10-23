@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import subprocess
 import sys
 
@@ -92,3 +93,17 @@ def test_importing_puppis_loads_no_sdk():
         check=True,
     ).stdout
     assert out.strip() == "[]"
+
+
+def test_connecting_and_refusing_are_logged(paper_port, caplog):
+    caplog.set_level(logging.INFO, logger="puppis")
+    connected(FakeIB()).close()
+    with pytest.raises(NotPaper):
+        connected(FakeIB(accounts=["U16200976"]))
+    logged = [(r.kind, r.levelname) for r in caplog.records]
+    assert logged == [
+        ("puppis.connect", "INFO"),
+        ("puppis.disconnect", "INFO"),
+        ("puppis.not_paper", "ERROR"),
+    ]
+    assert caplog.records[-1].data["accounts"] == ["U16200976"]

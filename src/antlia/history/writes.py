@@ -14,6 +14,7 @@ itself -- integrity, never quality.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,8 @@ from antlia.history.types import RECORDED
 from antlia.history.types import fetched as spec_for
 from antlia.history.types import table as any_spec
 from antlia.history.types import window as window_for
+
+log = logging.getLogger(__name__)
 
 
 def fill(
@@ -65,19 +68,45 @@ def fill(
     base, src = registry.bind(source, store, table_name)
     # Warming the listing is part of the fill, so every later read of this
     # store -- and every `coverage()` -- can plan offline.
-    scoped = listing.planned(table_name, symbol, options, source=source, store=store, fetch=True)
-    return ingest.run(
-        base,
-        src,
-        spec,
-        symbol,
-        window_for(start, end),
-        limit=limit,
-        workers=workers,
-        refresh=refresh,
-        progress=progress,
-        **(scoped or {}),
+    window = window_for(start, end)
+    data = {"table": table_name, "symbol": symbol, "source": src.name, "window": str(window)}
+    try:
+        scoped = listing.planned(
+            table_name, symbol, options, source=source, store=store, fetch=True
+        )
+        report = ingest.run(
+            base,
+            src,
+            spec,
+            symbol,
+            window,
+            limit=limit,
+            workers=workers,
+            refresh=refresh,
+            progress=progress,
+            **(scoped or {}),
+        )
+    except Exception as exc:
+        log.warning(
+            f"fill {symbol} {table_name} failed: {exc}",
+            extra={"kind": "history.fill_failed", "data": {**data, "error": type(exc).__name__}},
+        )
+        raise
+    log.info(
+        f"fill {report}",
+        extra={
+            "kind": "history.fill",
+            "data": {
+                **data,
+                "calls": report.calls,
+                "rows": report.rows,
+                "empty": report.empty,
+                "denied": report.denied,
+                "seconds": round(report.seconds, 3),
+            },
+        },
     )
+    return report
 
 
 def plan(
