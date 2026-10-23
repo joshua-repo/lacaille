@@ -72,8 +72,9 @@ paper orders through this gateway.
 ## Logging in
 
 1. `docker compose -f ops/ib-gateway/compose.yml up -d`
-2. Open `http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale` (the bare
-   `:6080` is only a file listing) and enter the VNC password.
+2. Open `http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale&quality=9`
+   (the bare `:6080` is only a file listing) and enter the VNC password.
+   `uv run antlia gateway` prints the same link.
 3. In the gateway's login dialog, log in to the **paper** account (or live,
    if `.env` says `TRADING_MODE=live`). Confirm the 2FA on your phone.
 4. Check: `uv run antlia auth ibkr -p paper --verify` names a `DU...` account.
@@ -82,6 +83,26 @@ The gateway restarts itself every night at 10:00 PM London time without asking
 for a login (`AUTO_RESTART_TIME`). It cannot skip the full login IBKR demands
 about once a week, nor one after a cold start -- the container being recreated,
 Docker restarting, or the machine (on WSL2, Windows) rebooting.
+
+## The screen
+
+The image draws the gateway on a 1024x768, 16-bit virtual screen and has no
+setting for it; `compose.yml` rewrites that line of the image's `run.sh` at
+start, to `SCREEN_GEOMETRY` (default `1600x900x24`, overridable in `.env`). If
+an upstream image ever changes the line, the gateway still starts, at its own
+size, and `docker compose logs ib-gateway` says `SCREEN_GEOMETRY not applied`.
+
+Making the login less fiddly:
+
+- **Full-screen the tab (F11).** `resize=scale` then fills it; a 16:9 screen
+  leaves no bars.
+- **Pasting** goes through noVNC's side panel (the tab on the left edge) ->
+  Clipboard: paste there, then Ctrl+V in the gateway's field.
+- **A native viewer is nicer still**: point TigerVNC or RealVNC at
+  `127.0.0.1:5900`. Real scaling, a real clipboard,
+  no browser shortcuts swallowing keys.
+- With IB Key the 2FA is a push on the phone; the screen only waits. If the
+  dialog seems to hang, it is waiting on the phone, not on you.
 
 ## Everyday commands
 

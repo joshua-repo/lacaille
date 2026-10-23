@@ -16,7 +16,24 @@ services:
   ib-gateway:
     image: ghcr.io/gnzsnz/ib-gateway:stable
     restart: unless-stopped
+    # The image's run.sh hard-codes a 1024x768, 16-bit screen and offers no
+    # variable for it, so rewrite that line, then hand over to run.sh as the
+    # image would. If upstream changes the line, the gateway still starts, at
+    # its own size, and the log says so.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        f=/home/ibgateway/scripts/run.sh;
+        sed -i "s/-screen 0 [0-9x]*/-screen 0 $$SCREEN_GEOMETRY/" $$f;
+        grep -q -- "-screen 0 $$SCREEN_GEOMETRY " $$f
+        || echo ".> WARNING: SCREEN_GEOMETRY not applied; run.sh has changed";
+        exec $$f
     environment:
+      # Width x height x depth. 16:9 fills a full-screen browser tab without
+      # bars, and 24-bit keeps the text from fringing. Changing it recreates
+      # the container, which means logging in again.
+      SCREEN_GEOMETRY: ${SCREEN_GEOMETRY:-1600x900x24}
       # paper unless .env says live. Changing it recreates the container,
       # which means logging in again.
       TRADING_MODE: ${TRADING_MODE:-paper}
