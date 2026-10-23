@@ -1,4 +1,6 @@
-"""The only module in Vela that imports antlia.
+"""The only module in Vela that reads data from antlia.
+
+(The run layer imports `antlia.eventlog` too, which is logging, not data.)
 
 Everything else works on `ChainSnapshot` and `SpotBar`, which is what lets the
 engine be tested on chains written by hand. Swapping the data source, or

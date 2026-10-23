@@ -25,7 +25,8 @@ def test_importing_the_dispatcher_imports_no_area():
         text=True,
         check=True,
     ).stdout
-    assert out.strip() == "['antlia.cli']"
+    # The event log is not an area: stdlib only, and every command needs it.
+    assert out.strip() == "['antlia.cli', 'antlia.eventlog']"
 
 
 @pytest.mark.parametrize("argv", [[], ["-h"], ["--help"]])

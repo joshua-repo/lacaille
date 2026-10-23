@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import json
+import logging
 
 import pytest
 
@@ -388,3 +389,12 @@ def test_a_bug_in_the_read_path_crashes_rather_than_blaming_the_cache(monkeypatc
     monkeypatch.setattr(config.RunConfig, "load", load)
     with pytest.raises(ZeroDivisionError):
         main(["XYZ", "--start", "2020-01-02", "--end", "2020-12-31"])
+
+
+def test_a_run_is_logged_with_its_directory(run, tmp_path, caplog) -> None:
+    """The event log points at the run; the folder stays its only copy."""
+    caplog.set_level(logging.INFO, logger="vela")
+    result, mv, engine, strategy = run
+    out = write_run(result, tmp_path, market=mv, engine=engine, strategy=strategy)
+    (record,) = [r for r in caplog.records if getattr(r, "kind", None) == "vela.run"]
+    assert record.data == {"path": str(out)}

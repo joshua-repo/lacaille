@@ -46,6 +46,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
+from antlia import eventlog
 from vela.data.guards import CorporateActionSuspected
 from vela.data.market import MarketView, data_failure
 from vela.engine.loop import BacktestEngine
@@ -228,6 +229,7 @@ def config_from(args: argparse.Namespace) -> RunConfig:
     )
 
 
+@eventlog.command("vela")
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse(argv)
 

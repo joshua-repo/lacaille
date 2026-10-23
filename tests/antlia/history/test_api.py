@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 
 import pytest
 
@@ -268,3 +269,11 @@ def test_coverage_of_an_unknown_symbol_is_missing_not_complete(fake, tmp_path):
     assert [str(w) for w in out.missing] == ["2026-01-05 .. 2026-01-09"]
     assert not out.complete
     assert fake.calls == []
+
+
+def test_a_fill_is_logged_with_its_numbers(fake, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="antlia.history")
+    report = history.fill("equity_eod", "AAPL", "2026-01-05", "2026-01-09", store=tmp_path)
+    (record,) = [r for r in caplog.records if getattr(r, "kind", None) == "history.fill"]
+    assert record.data["symbol"] == "AAPL" and record.data["table"] == "equity_eod"
+    assert (record.data["calls"], record.data["rows"]) == (report.calls, report.rows)

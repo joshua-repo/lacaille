@@ -15,6 +15,7 @@ import argparse
 import sys
 from collections.abc import Callable
 
+from antlia import eventlog
 from puppis.broker import Broker, Execution, Instrument, Position
 from puppis.guard import NotPaper
 from puppis.ibkr import CLIENT_ID, IbkrBroker
@@ -59,6 +60,7 @@ def check(broker: Broker) -> int:
     return 0
 
 
+@eventlog.command("puppis")
 def main(argv: list[str] | None = None, make: Callable[..., Broker] = IbkrBroker) -> int:
     parser = argparse.ArgumentParser(prog="puppis", description=__doc__)
     subs = parser.add_subparsers(dest="command", required=True)

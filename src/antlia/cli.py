@@ -25,6 +25,8 @@ import importlib
 import sys
 from dataclasses import dataclass
 
+from antlia import eventlog
+
 
 @dataclass(frozen=True, slots=True)
 class Area:
@@ -49,6 +51,7 @@ def usage() -> str:
     return "\n".join(lines)
 
 
+@eventlog.command("antlia")
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if not args or args[0] in ("-h", "--help"):
