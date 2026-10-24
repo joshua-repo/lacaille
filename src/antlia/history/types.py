@@ -360,6 +360,25 @@ LISTED: frozenset[str] = frozenset({"option_eod"})
 
 
 @dataclass(frozen=True, slots=True)
+class Holding:
+    """What the ledger says the store holds for one source, table and symbol.
+
+    `held` is every settled window (`ok` and `empty` -- a holiday is held, as
+    a known nothing), merged; `denied` the vendor's permanent refusals.
+    Metadata only: built from the ledger, never from `raw/`.
+    """
+
+    source: str
+    table: str
+    symbol: str
+    held: tuple[Window, ...]
+    denied: tuple[Window, ...]
+    rows: int
+    requests: int
+    last_write: dt.datetime | None
+
+
+@dataclass(frozen=True, slots=True)
 class Coverage:
     """What the store holds for one table and symbol, and what it does not.
 

@@ -40,7 +40,7 @@ from typing import Any
 
 from antlia.history.engine import pa, pq
 from antlia.history.store import connect, ledger_dir
-from antlia.history.types import Window, merge
+from antlia.history.types import Holding, Window, merge
 
 OK = "ok"
 EMPTY = "empty"
@@ -230,3 +230,32 @@ def symbols(base: Path, source: str, table: str) -> list[str]:
         [source, table],
     )
     return [r[0] for r in rows]
+
+
+def holdings(base: Path) -> list[Holding]:
+    """One `Holding` per source, table and symbol the ledger has an entry for."""
+    rows = _query(
+        base,
+        'SELECT source, "table", symbol, "start", "end", status, "rows", ingested_at '
+        'FROM read_parquet(?) ORDER BY source, "table", symbol',
+        [],
+    )
+    grouped: dict[tuple[str, str, str], list[tuple[Any, ...]]] = {}
+    for row in rows:
+        grouped.setdefault((row[0], row[1], row[2]), []).append(row[3:])
+    found = []
+    for (source, table, symbol), entries in grouped.items():
+        stamps = [e[4] for e in entries if e[4] is not None]
+        found.append(
+            Holding(
+                source=source,
+                table=table,
+                symbol=symbol,
+                held=tuple(merge(Window(e[0], e[1]) for e in entries if e[2] in SETTLED)),
+                denied=tuple(merge(Window(e[0], e[1]) for e in entries if e[2] == DENIED)),
+                rows=sum(e[3] or 0 for e in entries if e[2] == OK),
+                requests=len(entries),
+                last_write=max(stamps) if stamps else None,
+            )
+        )
+    return found

@@ -24,6 +24,7 @@ from antlia.history.types import (
     LISTED,
     Coverage,
     Frame,
+    Holding,
     Window,
     as_date,
     fetched,
@@ -546,6 +547,16 @@ def ingests(
     return storage.ingests(base, src.name, spec_for(table_name), symbol)
 
 
+def holdings(*, store: str | Path | None = None) -> list[Holding]:
+    """What the store holds: one `Holding` per source, table and symbol.
+
+    From the ledger alone, like `coverage()`: no `raw/` file is read and no
+    session opened, so a dashboard may ask on every change. Recorded tables
+    keep no ledger and do not appear; `recordings()` is theirs.
+    """
+    return ledger.holdings(storage.root(store))
+
+
 def symbols(
     table_name: str, *, source: str | None = None, store: str | Path | None = None
 ) -> list[str]:
@@ -561,6 +572,7 @@ __all__ = [
     "dividends",
     "earnings",
     "equity_eod",
+    "holdings",
     "ingests",
     "option_eod",
     "option_quotes",
