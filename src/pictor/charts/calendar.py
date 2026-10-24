@@ -25,23 +25,15 @@ import json
 import warnings
 from pathlib import Path
 
+from pictor.payload import build, display_path
 from pictor.watchlist import Watchlist
 
 
-def _display_path(path: Path) -> str:
-    """`~/...` rather than the absolute path: the page is an artefact that gets
-    archived and passed around, and a home directory is not its business."""
-    try:
-        return "~/" + path.relative_to(Path.home()).as_posix()
-    except ValueError:
-        return str(path)
-
-
-def _watchlist_data(watchlist: Watchlist | None) -> dict | None:
+def watchlist_data(watchlist: Watchlist | None) -> dict | None:
     if watchlist is None:
         return None
     return {
-        "path": _display_path(watchlist.path),
+        "path": display_path(watchlist.path),
         "found": watchlist.found,
         "symbols": [
             {"ticker": s.ticker, "note": s.note, "tags": list(s.tags)} for s in watchlist.symbols
@@ -54,30 +46,28 @@ def build_calendar_html(
     *,
     watchlist: Watchlist | None = None,
 ) -> str:
-    """Render the whole dashboard to one self-contained HTML string.
+    """Render the whole dashboard to one self-contained HTML string: a snapshot.
 
     `watchlist` is optional: with none passed, Portfolio says so.
     """
-    today = today or dt.date.today()
-    payload = json.dumps(
-        {
-            "today": today.isoformat(),
-            "watchlist": _watchlist_data(watchlist),
-        }
-    ).replace("</", "<\\/")
+    return render(build(served=False, today=today, watchlist=watchlist_data(watchlist)))
 
-    return _template().replace("__PICTOR_DATA__", payload)
+
+def render(payload: dict) -> str:
+    """The built page with `payload` substituted for its placeholder."""
+    text = json.dumps(payload, default=str).replace("</", "<\\/")
+    return _template().replace("__PICTOR_DATA__", text)
 
 
 #: The built front end: one self-contained HTML file with a `__PICTOR_DATA__`
 #: placeholder where the payload goes. It is a build artefact of `web/` (see
 #: `web/build.sh`) that is committed and shipped inside the package, so a
 #: plain `pip install pictor` needs no Node and no build step.
-_TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "_web" / "index.html"
+TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "_web" / "index.html"
 
 
 #: Front-end sources, present in a checkout and absent from an installed wheel.
-_SOURCE_DIR = _TEMPLATE_PATH.parents[3] / "web" / "src"
+_SOURCE_DIR = TEMPLATE_PATH.parents[3] / "web" / "src"
 
 
 def _warn_if_stale(built_at: float) -> None:
@@ -91,9 +81,7 @@ def _warn_if_stale(built_at: float) -> None:
     """
     if not _SOURCE_DIR.is_dir():
         return
-    newest = max(
-        (p.stat().st_mtime for p in _SOURCE_DIR.rglob("*") if p.is_file()), default=0.0
-    )
+    newest = max((p.stat().st_mtime for p in _SOURCE_DIR.rglob("*") if p.is_file()), default=0.0)
     if newest > built_at:
         warnings.warn(
             f"{_SOURCE_DIR} is newer than the built front end -- this page is from the "
@@ -110,12 +98,12 @@ def _template() -> str:
     quietly serve the previous build.
     """
     try:
-        text = _TEMPLATE_PATH.read_text()
+        text = TEMPLATE_PATH.read_text()
     except FileNotFoundError:  # pragma: no cover -- a broken install or checkout
         raise RuntimeError(
-            f"the built front end is missing at {_TEMPLATE_PATH}. It is committed, so this "
+            f"the built front end is missing at {TEMPLATE_PATH}. It is committed, so this "
             "is either an incomplete checkout or an edit that deleted it; rebuild with "
             "web/build.sh (needs Docker, installs nothing on the host)."
         ) from None
-    _warn_if_stale(_TEMPLATE_PATH.stat().st_mtime)
+    _warn_if_stale(TEMPLATE_PATH.stat().st_mtime)
     return text
