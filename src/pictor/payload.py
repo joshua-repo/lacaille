@@ -162,6 +162,12 @@ def vela_section(root: Path | None = None) -> dict:
     return section
 
 
+def strategy_files() -> list[str]:
+    from pictor import jobs
+
+    return jobs.strategy_files()
+
+
 def run_detail(run_id_: str, root: Path | None = None) -> dict | None:
     """One run's summary and trading-P&L curve, or None for an unknown id.
 
@@ -194,7 +200,7 @@ def build(
         "served": served,
         "watchlist": watchlist,
         "antlia": antlia_section(store=store),
-        "vela": vela_section(runs_root),
+        "vela": {**vela_section(runs_root), "strategies": strategy_files()},
         "status": status.gather(dt.timedelta(hours=24), runs_root=runs_root, store=store),
         "integrity": NOT_CHECKED,
     }

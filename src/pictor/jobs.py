@@ -44,6 +44,9 @@ from antlia import eventlog
 
 ENV_DIR = "LACAILLE_JOBS"
 DEFAULT_DIR = "~/.lacaille/jobs"
+#: Where strategy files live (vela Decision 31): the repo's `config/`, from
+#: where `pictor serve` was started, unless `LACAILLE_CONFIG` says otherwise.
+ENV_CONFIG = "LACAILLE_CONFIG"
 #: How long a plan stays good enough to confirm a fill with.
 PLAN_FRESH = dt.timedelta(minutes=30)
 #: How often a running job's output is checked for growth.
@@ -69,6 +72,18 @@ class Busy(RuntimeError):
 
 def root() -> Path:
     return Path(os.environ.get(ENV_DIR) or DEFAULT_DIR).expanduser()
+
+
+def config_dir() -> Path:
+    return Path(os.environ.get(ENV_CONFIG) or Path.cwd() / "config").expanduser()
+
+
+def strategy_files() -> list[str]:
+    """The strategy files a page may run, by name. Never a path from the browser."""
+    folder = config_dir()
+    if not folder.is_dir():
+        return []
+    return sorted(p.name for p in folder.glob("*.toml") if p.is_file())
 
 
 # -- fields ---------------------------------------------------------------------
@@ -139,6 +154,31 @@ def _backtest_fields(f: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
+def _strategy_fields(f: dict[str, Any]) -> dict[str, Any]:
+    name = str(f.get("file") or "")
+    if name not in strategy_files():
+        raise JobError(
+            f"file is one of the strategy files in {config_dir()}: {', '.join(strategy_files()) or 'none'}"
+        )
+    clean: dict[str, Any] = {"file": name}
+    for flag in ("envelope", "breakeven"):
+        clean[flag] = bool(f.get(flag))
+    if f.get("label") not in (None, ""):
+        label = str(f["label"])
+        if not LABEL.match(label):
+            raise JobError("label is letters, digits, - and _ (at most 40)")
+        clean["label"] = label
+    return clean
+
+
+def _vela_file(f: dict[str, Any]) -> list[str]:
+    argv = [str(config_dir() / f["file"])]
+    if "label" in f:
+        argv += ["--label", f["label"]]
+    argv += [f"--{flag}" for flag in ("envelope", "breakeven") if f.get(flag)]
+    return [sys.executable, "-m", "vela.run.cli", *argv]
+
+
 def _antlia(verb: str, f: dict[str, Any]) -> list[str]:
     argv = ["history", verb, f["table"], f["symbol"], "--start", f["start"], "--end", f["end"]]
     if "max_dte" in f:
@@ -171,6 +211,7 @@ KINDS = {
         Kind("plan", "antlia history plan", False, _data_fields, lambda f: _antlia("plan", f)),
         Kind("fill", "antlia history fill", True, _data_fields, lambda f: _antlia("fill", f)),
         Kind("backtest", "vela", False, _backtest_fields, _vela),
+        Kind("strategy", "vela FILE.toml", False, _strategy_fields, _vela_file),
     )
 }
 
