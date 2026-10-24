@@ -16,6 +16,8 @@ export function goLive(rebuild) {
     rebuild();
   });
   events.addEventListener("reload", () => location.reload());
+  // A job started, wrote output or ended: the job console fetches what is new.
+  events.addEventListener("job", () => document.dispatchEvent(new Event("pictor:job")));
 }
 
 /* One run's summary and curve. Only a served page can ask. */

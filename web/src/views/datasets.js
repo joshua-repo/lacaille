@@ -4,47 +4,20 @@ import { DATA } from "../data.js";
 import { el } from "../dom.js";
 import { DASH, count, when } from "../format.js";
 import { state } from "../state.js";
+import { jobConsole, jobForm } from "./jobs.js";
 import { browserPanel } from "./rows.js";
 
 /* Research > Data.
  *
  * Top to bottom: is the store sound (integrity -- not quality, which is the
- * consumer's judgement), what is in it (the rows themselves, eq and options,
- * latest by default and searchable), how far it reaches (coverage, folded),
- * and the jobs that fill it.
+ * consumer's judgement), filling it (plan, then a confirmed fill), what is in
+ * it (the rows themselves, eq and options, latest by default and searchable),
+ * and how far it reaches (coverage, folded).
  *
- * The jobs are other projects' commands, shown in the order they depend on
- * each other. pictor does not run them yet (phase 2 of `pictor serve`), so
- * there is no Run button -- a button that cannot work is not drawn.
- * Fetching stays antlia's (it is the only layer that talks to a vendor) and
- * the readiness judgement stays vela's (it depends on vela's own guards), so
- * when these are wired, this page triggers and displays; it does not decide.
+ * The jobs are antlia's own commands, run by `pictor serve` as subprocesses.
+ * Fetching stays antlia's (it is the only layer that talks to a vendor), so
+ * this page triggers and displays; it does not decide.
  */
-const JOBS = [
-  {name: "plan", owner: "antlia", command: "antlia history plan",
-   what: "What a fill would ask the vendor for, without asking."},
-  {name: "fill", owner: "antlia", command: "antlia history fill",
-   what: "Fetch what is missing and append it to the store. Spends metered requests."},
-  {name: "check", owner: "antlia", command: "antlia history check",
-   what: "Unreadable files, leaked writes, ledger mismatches."},
-  {name: "readiness", owner: "vela", command: "vela check",
-   what: "Is this window runnable, and if not, why. Writes readiness.json.", pending: true},
-  {name: "combo", owner: "vela", command: "vela combo",
-   what: "Run every cell of a parameter grid against one pinned dataset.", pending: true},
-];
-
-function jobNode(job) {
-  const node = el("div", "dag-node");
-  const head = el("div", "dag-hd");
-  head.appendChild(el("span", "dag-name", job.name));
-  head.appendChild(el("span", "dag-owner", job.owner));
-  node.appendChild(head);
-  node.appendChild(el("code", "dag-cmd", job.command));
-  node.appendChild(el("div", "dag-what", job.what));
-  node.appendChild(el("div", "dag-state", job.pending ? "not built in vela yet" : "not wired"));
-  return node;
-}
-
 function row(cells) {
   const tr = el("tr");
   for (const [text, cls] of cells) {
@@ -242,15 +215,28 @@ export function buildData() {
   top.appendChild(recentPanel());
   root.appendChild(top);
 
+  root.appendChild(regionTitle("Fetch"));
+  const jobs = el("div", "panel-grid wide");
+  const option = (DATA.antlia && DATA.antlia.option && DATA.antlia.option.query) || {};
+  jobs.appendChild(jobForm({
+    title: "Plan, then fill",
+    meta: "a plan asks nothing of the vendor; a fill is offered only under a plan that finished ok",
+    kind: "plan",
+    submit: "Plan (free)",
+    defaults: {table: "option_eod", symbol: option.symbol || "", max_dte: 45},
+    fields: [
+      ["table", "Table", "select", [["option_eod", "option_eod"], ["equity_eod", "equity_eod"],
+        ["split", "split"], ["dividend", "dividend"], ["earnings", "earnings"]]],
+      ["symbol", "Symbol", "text", 7], ["start", "From", "date"], ["end", "To", "date"],
+      ["max_dte", "Max DTE (options)", "number"],
+    ],
+  }));
+  jobs.appendChild(jobConsole());
+  root.appendChild(jobs);
+
   root.appendChild(regionTitle("Rows"));
   root.appendChild(browserPanel("eq"));
   root.appendChild(browserPanel("option"));
   root.appendChild(cachePanel());
 
-  root.appendChild(regionTitle("Jobs"));
-  const dag = el("div", "dag");
-  for (const job of JOBS) dag.appendChild(jobNode(job));
-  root.appendChild(dag);
-  root.appendChild(el("div", "note",
-    "Shown in dependency order, left to right. Nothing is triggered from this page yet; the commands are the ones each project already ships or has planned."));
 }
