@@ -213,3 +213,20 @@ def test_a_fill_behind_its_plan_runs(runner, monkeypatch):
 @pytest.mark.parametrize("job_id", ["", "../etc", "20261024T181823412-plan/../../x"])
 def test_a_job_id_is_matched_never_joined(runner, job_id):
     assert runner.load(job_id) is None and runner.output(job_id) is None
+
+
+# -- strategy files (vela Decision 31) -----------------------------------------------
+
+
+def test_a_strategy_file_is_picked_by_name_never_by_path(runner, monkeypatch, tmp_path):
+    configs = tmp_path / "config"
+    configs.mkdir()
+    (configs / "long-call.toml").write_text("label = 'x'\n")
+    monkeypatch.setenv("LACAILLE_CONFIG", str(configs))
+    assert jobs.strategy_files() == ["long-call.toml"]
+    clean = jobs.KINDS["strategy"].clean({"file": "long-call.toml", "envelope": True})
+    argv = jobs.KINDS["strategy"].argv(clean)
+    assert argv[1:] == ["-m", "vela.run.cli", str(configs / "long-call.toml"), "--envelope"]
+    for bad in ("../secrets.toml", str(configs / "long-call.toml"), "missing.toml"):
+        with pytest.raises(jobs.JobError, match="strategy files"):
+            jobs.KINDS["strategy"].clean({"file": bad})

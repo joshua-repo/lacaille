@@ -163,6 +163,7 @@ async function startJob(kind, fields, confirm2) {
 function describe(info) {
   const f = info.fields || {};
   if (info.kind === "backtest") return `vela ${f.symbol} ${f.start} → ${f.end}` + (f.label ? ` · ${f.label}` : "");
+  if (info.kind === "strategy") return `vela ${f.file}` + (f.label ? ` · ${f.label}` : "");
   return `${info.kind} ${f.table} ${f.symbol} ${f.start} → ${f.end}` + (f.max_dte ? ` · max DTE ${f.max_dte}` : "");
 }
 const STATE_CLASS = { ok: "good", failed: "critical", lost: "critical", interrupted: "critical" };
@@ -1189,6 +1190,19 @@ function buildResults() {
       ["moneyness", "Moneyness", "number"],
       ["width", "Width $", "number"],
       ["iv_rank", "IV rank gate", "number"],
+      ["envelope", "Envelope", "checkbox"],
+      ["breakeven", "Break-even", "checkbox"],
+      ["label", "Label", "text", 10]
+    ]
+  }));
+  const files = DATA.vela && DATA.vela.strategies || [];
+  launch.appendChild(jobForm({
+    title: "Strategy file",
+    meta: files.length ? "any strategy a config/*.toml describes: single options, verticals, their exits" : "no strategy files yet: copy config/example.toml beside it and edit",
+    kind: "strategy",
+    submit: "Run strategy",
+    fields: [
+      ["file", "File", "select", files.map((f) => [f, f])],
       ["envelope", "Envelope", "checkbox"],
       ["breakeven", "Break-even", "checkbox"],
       ["label", "Label", "text", 10]

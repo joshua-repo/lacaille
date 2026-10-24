@@ -8,20 +8,29 @@ one computation, not two that could drift.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Any, Protocol
 
 from vela.data.market import MarketView
 from vela.engine.loop import BacktestEngine
 from vela.engine.results import Result
 from vela.metrics.trades import trade_stats
-from vela.run.config import RunConfig
+from vela.strategy.base import Strategy
 from vela.strategy.gate import Gate
 
 #: Haircuts probed for the break-even, in half-spreads crossed per leg.
 PROBES = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0)
 
 
+class Recipe(Protocol):
+    """What can build a run: flags (`RunConfig`) or a strategy file (`RunSpec`)."""
+
+    def strategy(self, gate: Gate | None = None) -> Strategy: ...
+
+    def engine(self, **overrides: Any) -> BacktestEngine: ...
+
+
 def run(
-    market: MarketView, engine: BacktestEngine, config: RunConfig, gate: Gate | None = None
+    market: MarketView, engine: BacktestEngine, config: Recipe, gate: Gate | None = None
 ) -> Result:
     # A fresh strategy per run: a gate carries observation history that must
     # not leak between configurations.
@@ -71,7 +80,7 @@ class Breakeven:
     crossing: float | None
 
 
-def envelope(market: MarketView, engine: BacktestEngine, config: RunConfig) -> Envelope:
+def envelope(market: MarketView, engine: BacktestEngine, config: Recipe) -> Envelope:
     bounds = []
     for eng in (engine, replace(engine, intraday_stop=True)):
         stats = trade_stats(run(market, eng, config).trades)
@@ -79,7 +88,7 @@ def envelope(market: MarketView, engine: BacktestEngine, config: RunConfig) -> E
     return Envelope(*bounds)
 
 
-def breakeven(market: MarketView, config: RunConfig) -> Breakeven:
+def breakeven(market: MarketView, config: Recipe) -> Breakeven:
     points = tuple(
         (h, trade_stats(run(market, config.engine(haircut=h), config).trades).total_pnl)
         for h in PROBES

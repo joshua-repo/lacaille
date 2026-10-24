@@ -90,6 +90,7 @@ export async function startJob(kind, fields, confirm) {
 function describe(info) {
   const f = info.fields || {};
   if (info.kind === "backtest") return `vela ${f.symbol} ${f.start} → ${f.end}` + (f.label ? ` · ${f.label}` : "");
+  if (info.kind === "strategy") return `vela ${f.file}` + (f.label ? ` · ${f.label}` : "");
   return `${info.kind} ${f.table} ${f.symbol} ${f.start} → ${f.end}` + (f.max_dte ? ` · max DTE ${f.max_dte}` : "");
 }
 

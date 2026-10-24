@@ -159,6 +159,20 @@ export function buildResults() {
       ["breakeven", "Break-even", "checkbox"], ["label", "Label", "text", 10],
     ],
   }));
+  const files = (DATA.vela && DATA.vela.strategies) || [];
+  launch.appendChild(jobForm({
+    title: "Strategy file",
+    meta: files.length
+      ? "any strategy a config/*.toml describes: single options, verticals, their exits"
+      : "no strategy files yet: copy config/example.toml beside it and edit",
+    kind: "strategy",
+    submit: "Run strategy",
+    fields: [
+      ["file", "File", "select", files.map(f => [f, f])],
+      ["envelope", "Envelope", "checkbox"], ["breakeven", "Break-even", "checkbox"],
+      ["label", "Label", "text", 10],
+    ],
+  }));
   launch.appendChild(jobConsole());
   root.appendChild(launch);
 

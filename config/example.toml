@@ -1,0 +1,48 @@
+# A strategy file: `vela config/example.toml`. Real ones live beside it and are
+# gitignored -- the symbol, window and parameters are research, not code.
+# Every key is checked: an unknown one is an error, never a silent default.
+label = "example-long-call"
+
+[data]
+symbol = "XYZ"            # placeholder
+start = "2025-01-02"
+end = "2025-12-31"
+max_dte = 45              # must match the --max-dte the store was filled with
+# as_of = "2026-01-05T18:00:00Z"   # pin the read for replay
+
+[structure]
+type = "single"           # single | vertical
+right = "C"               # C | P
+side = "long"             # single: long | short   (a short call is refused by margin)
+moneyness = 1.0           # strike nearest moneyness x spot
+# width = 5               # vertical: sell at moneyness, buy `width` below
+
+[entry]
+dte = { min = 30, max = 45 }   # opens the expiration nearest the middle
+max_concurrent = 3
+spacing = 7                    # calendar days between entries
+
+[gate]
+type = "none"             # none (the null) | iv_rank: minimum, lookback, warmup
+
+# Exits, first to fire wins. `of`: max_profit | max_loss | premium. A target
+# against an extreme the structure makes infinite (a long call's max_profit)
+# is refused: it could never fire.
+[[exit]]
+type = "take_profit"
+at = 1.0
+of = "premium"
+
+[[exit]]
+type = "stop_loss"
+at = 0.5
+of = "premium"
+
+[[exit]]
+type = "time"
+dte = 7
+
+# Optional; RunConfig's defaults otherwise.
+# [execution]  haircut = 0.5; commission = 0.65; blackout = 0.01
+# [book]       cash = 100000; risk = 1000; cash_rate = 0.04
+# [pricing]    rate = 0.04; dividend_yield = 0.0
