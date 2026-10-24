@@ -124,13 +124,30 @@ def _read(
             # fixes it. Naming all of them would produce a hint you cannot run.
             raise NotCovered(spec.name, name, merge(r.window for r in intent.requests), src.name)
 
+    data = _held(base, src, spec, span, predicate, names, where, params, latest, as_of)
+    return _as_frame(data, frame)
+
+
+def _held(
+    base: Path,
+    src: Any,
+    spec: Any,
+    span: Window,
+    predicate: str,
+    names: list[str],
+    where: list[str],
+    params: list[Any],
+    latest: bool,
+    as_of: dt.datetime | None,
+) -> Any:
+    """The rows the store holds for the window, projected. No plan, no fetch."""
     if spec.name not in DATED and "date" in spec.names:
         # An undated table has no partition to prune by, so its window is an
         # ordinary predicate on the projected `date`.
         where = ['"date" BETWEEN ? AND ?', *where]
         params = [span.start, span.end, *params]
 
-    data = storage.read(
+    return storage.read(
         base,
         src.name,
         spec,
@@ -142,7 +159,26 @@ def _read(
         latest=latest,
         as_of=as_of,
     )
-    return _as_frame(data, frame)
+
+
+def _contract_filters(
+    expiration: str | dt.date | None,
+    right: str | None,
+    strikes: tuple[float, float] | None,
+) -> tuple[list[str], list[Any]]:
+    """Row filters on an option table's contract columns."""
+    where: list[str] = []
+    params: list[Any] = []
+    if expiration is not None:
+        where.append('"expiration" = ?')
+        params.append(as_date(expiration))
+    if right is not None:
+        where.append('"right" = ?')
+        params.append(_right(right))
+    if strikes is not None:
+        where.append('"strike" BETWEEN ? AND ?')
+        params.extend([float(strikes[0]), float(strikes[1])])
+    return where, params
 
 
 def equity_eod(
@@ -360,17 +396,7 @@ def option_eod(
     expiration -- date to date, so a contract expiring on the session itself is
     0, not -1.
     """
-    where: list[str] = []
-    params: list[Any] = []
-    if expiration is not None:
-        where.append('"expiration" = ?')
-        params.append(as_date(expiration))
-    if right is not None:
-        where.append('"right" = ?')
-        params.append(_right(right))
-    if strikes is not None:
-        where.append('"strike" BETWEEN ? AND ?')
-        params.extend([float(strikes[0]), float(strikes[1])])
+    where, params = _contract_filters(expiration, right, strikes)
     if dte is not None:
         where.append('date_diff(\'day\', "date", "expiration") BETWEEN ? AND ?')
         params.extend([int(dte[0]), int(dte[1])])
@@ -547,6 +573,52 @@ def ingests(
     return storage.ingests(base, src.name, spec_for(table_name), symbol)
 
 
+def browse(
+    table_name: str,
+    symbol: str | Sequence[str],
+    start: str | dt.date,
+    end: str | dt.date,
+    *,
+    expiration: str | dt.date | None = None,
+    right: str | None = None,
+    strikes: tuple[float, float] | None = None,
+    limit: int | None = None,
+    source: str | None = None,
+    frame: Frame = "arrow",
+    store: str | Path | None = None,
+    latest: bool = True,
+    as_of: dt.datetime | None = None,
+) -> Any:
+    """The rows the store holds, newest first -- **for looking, never for a backtest.**
+
+    Same projection, `latest` and `as_of` as every read, but **no plan and no
+    fetch**, so there is no completeness promise: a window half held returns
+    the half. It exists for a viewer, which cannot know the `max_dte` a fill
+    used and would otherwise get `NotCovered` from `option_eod(fetch=False)`.
+    A consumer that needs the window whole reads `equity_eod` / `option_eod`.
+
+    `expiration`, `right` and `strikes` filter option tables. Rows come
+    newest session first, then by the table's key; `limit` caps them.
+    """
+    spec = spec_for(table_name)
+    base, src = registry.bind(source, store, table_name)
+    predicate, names = _match(symbol, spec.subject)
+    where: list[str] = []
+    params: list[Any] = []
+    if {"expiration", "strike", "right"} <= set(spec.names):
+        where, params = _contract_filters(expiration, right, strikes)
+    elif (expiration, right, strikes) != (None, None, None):
+        raise ValueError(f"{spec.name} has no contract columns to filter on")
+    data = _held(
+        base, src, spec, window_for(start, end), predicate, names, where, params, latest, as_of
+    )
+    order = [("date", "descending")] + [(k, "ascending") for k in spec.key if k != "date"]
+    data = data.sort_by(order)
+    if limit is not None:
+        data = data.slice(0, limit)
+    return _as_frame(data, frame)
+
+
 def holdings(*, store: str | Path | None = None) -> list[Holding]:
     """What the store holds: one `Holding` per source, table and symbol.
 
@@ -567,6 +639,7 @@ def symbols(
 
 __all__ = [
     "ENV_FETCH",
+    "browse",
     "coverage",
     "default_fetch",
     "dividends",

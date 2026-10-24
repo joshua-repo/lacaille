@@ -49,6 +49,7 @@ from antlia.history.listing import TTL as EXPIRATIONS_TTL
 from antlia.history.listing import expirations
 from antlia.history.reads import (
     ENV_FETCH,
+    browse,
     coverage,
     dividends,
     earnings,
@@ -88,6 +89,7 @@ __all__ = [
     "Scope",
     "TableSpec",
     "Window",
+    "browse",
     "chain",
     "check",
     "coverage",
