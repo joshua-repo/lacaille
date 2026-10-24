@@ -10,7 +10,9 @@ in and `served: true`, so it then subscribes to `/api/events` and refetches
     GET /             the page
     GET /api/state    the payload as JSON
     GET /api/run?name=<id>   one run's summary and trading-P&L curve
+    GET /api/rows?table=eq|option&...   a search of the store (never a fetch)
     GET /api/events   server-sent events: `state` (refetch) or `reload`
+    POST /api/integrity   run antlia's integrity check again (it only reads)
 
 A run id is matched against the runs root's own listing, never joined into
 a path (`payload.run_detail`).
@@ -36,7 +38,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from antlia import eventlog
-from pictor import payload
+from pictor import browse, payload
 from pictor.charts.calendar import TEMPLATE_PATH, render
 from pictor.publish.runs import default_root
 
@@ -64,17 +66,45 @@ def _tree(root: Path, pattern: str) -> tuple[Any, ...]:
 
 
 class Hub:
-    """The current payload, and every open event stream."""
+    """The current payload, the last integrity check, and every open event stream."""
 
-    def __init__(self, build: Callable[[], dict]) -> None:
+    def __init__(self, build: Callable[[], dict], check: Callable[[], dict] | None = None) -> None:
         self.build = build
-        self.payload = build()
+        self.check = check
+        self.data = build()
+        self.integrity: dict = dict(payload.NOT_CHECKED)
         self.lock = threading.Lock()
         self.streams: list[queue.Queue[str]] = []
 
+    @property
+    def payload(self) -> dict:
+        return {**self.data, "integrity": self.integrity}
+
     def refresh(self) -> None:
-        self.payload = self.build()
+        self.data = self.build()
         self.send("state")
+
+    def start_check(self) -> bool:
+        """Run the integrity check in the background, unless one is running.
+
+        It takes most of a minute on a real store, which is why it runs on
+        start and on request and never per refresh.
+        """
+        if self.check is None:
+            return False
+        with self.lock:
+            if self.integrity.get("state") == "running":
+                return False
+            self.integrity = {"state": "running", "last": self.integrity}
+
+        def run() -> None:
+            assert self.check is not None
+            self.integrity = self.check()
+            self.send("state")
+
+        threading.Thread(target=run, name="pictor-integrity", daemon=True).start()
+        self.send("state")
+        return True
 
     def send(self, event: str) -> None:
         with self.lock:
@@ -131,6 +161,10 @@ class Watcher(threading.Thread):
                 log.exception("pictor serve: watch failed", extra={"kind": "pictor.watch_failed"})
 
 
+def _number(text: str | None) -> float | None:
+    return None if text is None else float(text)
+
+
 def handler_for(hub: Hub, runs_root: Path) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "pictor"
@@ -163,10 +197,42 @@ def handler_for(hub: Hub, runs_root: Path) -> type[BaseHTTPRequestHandler]:
                     self.send_json({"error": f"no run {name!r}"}, HTTPStatus.NOT_FOUND)
                 else:
                     self.send_json(detail)
+            elif url.path == "/api/rows":
+                self.rows(parse_qs(url.query))
             elif url.path == "/api/events":
                 self.stream()
             else:
                 self.send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:  # noqa: N802 -- stdlib's name
+            if urlsplit(self.path).path == "/api/integrity":
+                started = hub.start_check()
+                self.send_json({"started": started}, HTTPStatus.ACCEPTED)
+            else:
+                self.send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+        def rows(self, query: dict[str, list[str]]) -> None:
+            arg = {k: v[0] for k, v in query.items() if v and v[0] != ""}
+            table = arg.pop("table", "")
+            try:
+                if table == "eq":
+                    answer = browse.eq_rows(arg.get("symbol"), arg.get("start"), arg.get("end"))
+                elif table == "option":
+                    answer = browse.option_rows(
+                        arg.get("symbol"),
+                        arg.get("date"),
+                        arg.get("expiration"),
+                        _number(arg.get("strike_lo")),
+                        _number(arg.get("strike_hi")),
+                        arg.get("right"),
+                    )
+                else:
+                    self.send_json({"error": "table is eq or option"}, HTTPStatus.NOT_FOUND)
+                    return
+            except ValueError as exc:  # a bad date or right: the reader's to fix
+                self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+            self.send_json(answer)
 
         def stream(self) -> None:
             self.send_response(HTTPStatus.OK)
@@ -205,11 +271,15 @@ def serve(
 
     root = Path(runs_root or default_root()).expanduser()
     store = Path(history.path())
-    hub = Hub(lambda: payload.build(served=True, watchlist=watchlist, runs_root=root))
+    hub = Hub(
+        lambda: payload.build(served=True, watchlist=watchlist, runs_root=root),
+        check=payload.integrity,
+    )
     server = ThreadingHTTPServer((HOST, port), handler_for(hub, root))
     server.daemon_threads = True
     watcher = Watcher(hub, runs_root=root, store_dirs=(ledger_dir(store), recordings_dir(store)))
     watcher.start()
+    hub.start_check()
     url = f"http://{HOST}:{server.server_address[1]}/"
     log.info(f"serving {url}", extra={"kind": "pictor.serve", "data": {"url": url}})
     if on_ready is not None:

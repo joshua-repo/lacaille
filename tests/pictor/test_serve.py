@@ -111,6 +111,7 @@ def test_anything_else_is_404(server, path):
     with pytest.raises(urllib.error.HTTPError) as caught:
         get(url + path)
     assert caught.value.code == 404
+    caught.value.close()
 
 
 def test_the_event_stream_carries_what_the_hub_sends(server):
@@ -128,3 +129,39 @@ def test_the_watcher_sees_a_new_run(runs, tmp_path):
     before = watcher.data()
     write_run(runs, "aapl/20261024T120000Z")
     assert watcher.data() != before
+
+
+def test_rows_route_answers_a_search_and_refuses_a_bad_one(server, monkeypatch):
+    _, url = server
+    from pictor import browse
+
+    monkeypatch.setattr(browse, "eq_rows", lambda symbol, start, end: {"query": {"symbol": symbol}})
+    assert json.loads(get(url + "api/rows?table=eq&symbol=AAPL&start=")[2]) == {"query": {"symbol": "AAPL"}}
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        get(url + "api/rows?table=option&strike_lo=abc")
+    assert caught.value.code == 400
+    caught.value.close()
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        get(url + "api/rows?table=trades")
+    assert caught.value.code == 404
+    caught.value.close()
+
+
+def test_the_integrity_check_runs_on_request_and_once_at_a_time(runs):
+    gate = threading.Event()
+
+    def check():
+        gate.wait(5)
+        return {"state": "done", "problems": []}
+
+    hub = serve.Hub(dict, check=check)
+    assert hub.payload["integrity"] == {"state": "not checked"}
+    assert hub.start_check() is True
+    assert hub.payload["integrity"]["state"] == "running"
+    assert hub.start_check() is False  # one at a time
+    gate.set()
+    for _ in range(100):
+        if hub.payload["integrity"]["state"] == "done":
+            break
+        threading.Event().wait(0.02)
+    assert hub.payload["integrity"] == {"state": "done", "problems": []}

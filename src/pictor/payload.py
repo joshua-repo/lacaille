@@ -14,11 +14,12 @@ vendor session.
 from __future__ import annotations
 
 import datetime as dt
+import time
 from pathlib import Path
 from typing import Any
 
 from antlia import eventlog
-from pictor import status
+from pictor import browse, status
 from pictor.publish.runs import Run, RunError, default_root, discover, trading_pnl
 
 #: How far back the Recent pane looks for fills.
@@ -58,7 +59,49 @@ def antlia_section(*, store: str | Path | None = None, now: dt.datetime | None =
         section["error"] = f"{type(exc).__name__}: {exc}"
     section["recordings"] = status.recordings(now - FILLS_WINDOW, store)["latest"]
     section["fills"] = fills(now)
+    section["eq"] = guarded(lambda: browse.eq_rows(store=store))
+    section["option"] = guarded(lambda: browse.option_rows(store=store))
     return section
+
+
+def guarded(read: Any) -> dict:
+    """One table's answer, or the error that stopped it; the page renders either."""
+    try:
+        answer: dict = read()
+        return answer
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {exc}", "rows": [], "columns": []}
+
+
+#: What a page shows before a check has run (a snapshot never runs one).
+NOT_CHECKED = {"state": "not checked"}
+
+
+def integrity(*, store: str | Path | None = None) -> dict:
+    """antlia's integrity check, read-only: problems, or clean. Never repairs."""
+    from antlia import history
+
+    started = time.monotonic()
+    at = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+    try:
+        problems = history.check(store=store)
+    except Exception as exc:
+        return {"state": "error", "checked_at": at, "error": f"{type(exc).__name__}: {exc}"}
+    return {
+        "state": "done",
+        "checked_at": at,
+        "seconds": round(time.monotonic() - started, 1),
+        "problems": [
+            {
+                "kind": p.kind,
+                "detail": p.detail,
+                "advice": p.advice,
+                "repairable": p.repairable,
+                "path": display_path(p.path) if p.path else None,
+            }
+            for p in problems
+        ],
+    }
 
 
 def fills(now: dt.datetime, *, log_dir: Path | None = None) -> list[dict]:
@@ -153,4 +196,5 @@ def build(
         "antlia": antlia_section(store=store),
         "vela": vela_section(runs_root),
         "status": status.gather(dt.timedelta(hours=24), runs_root=runs_root, store=store),
+        "integrity": NOT_CHECKED,
     }
