@@ -1,13 +1,17 @@
 import { band } from "../components/chart.js";
-import { emptyBody, emptyPanel, panel, regionTitle } from "../components/panel.js";
+import { emptyBody, panel, regionTitle } from "../components/panel.js";
 import { DATA } from "../data.js";
 import { el } from "../dom.js";
 import { DASH, count, when } from "../format.js";
+import { state } from "../state.js";
+import { browserPanel } from "./rows.js";
 
 /* Research > Data.
  *
- * Three questions, top to bottom: what can be run to get data, what is already
- * held, and is what is held fit to backtest on.
+ * Top to bottom: is the store sound (integrity -- not quality, which is the
+ * consumer's judgement), what is in it (the rows themselves, eq and options,
+ * latest by default and searchable), how far it reaches (coverage, folded),
+ * and the jobs that fill it.
  *
  * The jobs are other projects' commands, shown in the order they depend on
  * each other. pictor does not run them yet (phase 2 of `pictor serve`), so
@@ -67,12 +71,20 @@ function headRow(names) {
 function cachePanel() {
   const antlia = DATA.antlia || {holdings: []};
   const holdings = antlia.holdings || [];
-  const {root, body} = panel({
-    title: "Cache",
+  const {root, body: outer} = panel({
+    title: "Coverage",
     meta: (antlia.store || "the antlia store") + " · from the ledger: what each request settled",
     tag: holdings.length ? holdings.length + " held" : null,
   });
-  body.classList.add("flush");
+  outer.classList.add("flush");
+  /* Folded by default: the rows above answer "what is in it"; this answers
+     "how far does it reach", which is a second look, not the first. */
+  const fold = el("details", "fold");
+  fold.open = state.coverageOpen;
+  fold.addEventListener("toggle", () => { state.coverageOpen = fold.open; });
+  fold.appendChild(el("summary", null, "one row per table and symbol, the dates held as a band"));
+  outer.appendChild(fold);
+  const body = fold;
   if (antlia.error) {
     body.appendChild(emptyBody("The store could not be read: " + antlia.error, 160));
     return root;
@@ -159,9 +171,81 @@ function recentPanel() {
   return root;
 }
 
+/* antlia's integrity check: is the store lying about itself? Unreadable
+   files, leaked or uncommitted writes, a ledger that disagrees with the disk.
+   It takes most of a minute, so the server runs it on start and on request,
+   and this pane shows the last answer. */
+function integrityPanel() {
+  const check = DATA.integrity || {state: "not checked"};
+  const shown = check.state === "running" ? (check.last || {}) : check;
+  const {root, body} = panel({
+    title: "Integrity",
+    meta: "antlia history check · read-only; --repair stays in the terminal",
+  });
+  body.classList.add("flush");
+
+  const line = el("div", "check-line");
+  const verdict = el("span", "verdict");
+  if (shown.state === "done" && !shown.problems.length) {
+    verdict.classList.add("good");
+    verdict.textContent = "✓ clean";
+  } else if (shown.state === "done") {
+    verdict.classList.add("critical");
+    verdict.textContent = `✕ ${shown.problems.length} problem${shown.problems.length === 1 ? "" : "s"}`;
+  } else if (shown.state === "error") {
+    verdict.classList.add("critical");
+    verdict.textContent = "✕ the check failed";
+  } else {
+    verdict.textContent = "not checked yet";
+  }
+  line.appendChild(verdict);
+  const when_ = shown.checked_at ? `checked ${when(shown.checked_at)}` + (shown.seconds ? ` in ${shown.seconds}s` : "") : "";
+  line.appendChild(el("span", "muted", check.state === "running" ? "checking now…" + (when_ ? " · last " + when_ : "") : when_));
+  if (DATA.served) {
+    const again = el("button", "btn", check.state === "running" ? "Checking…" : "Check now");
+    again.disabled = check.state === "running";
+    again.addEventListener("click", async () => {
+      again.disabled = true;
+      again.textContent = "Checking…";
+      await fetch("/api/integrity", {method: "POST"});
+    });
+    line.appendChild(again);
+  }
+  body.appendChild(line);
+
+  if (shown.state === "error") body.appendChild(emptyBody(shown.error, 80));
+  if (shown.state === "done" && shown.problems.length) {
+    const table = el("table", "data");
+    table.appendChild(headRow([["Kind"], ["Detail"], ["Fix"]]));
+    const tbody = el("tbody");
+    for (const p of shown.problems) {
+      tbody.appendChild(row([
+        [p.kind, "sym"], [p.detail + (p.path ? " · " + p.path : "")],
+        [p.repairable ? "antlia history check --repair" : (p.advice || DASH), "muted"],
+      ]));
+    }
+    table.appendChild(tbody);
+    body.appendChild(table);
+  }
+  if (!DATA.served && shown.state !== "done") {
+    body.appendChild(el("div", "note pad", "A snapshot does not run the check. pictor serve runs it on start."));
+  }
+  return root;
+}
+
 export function buildData() {
   const root = document.getElementById("dataTab");
   root.replaceChildren();
+
+  const top = el("div", "panel-grid wide");
+  top.appendChild(integrityPanel());
+  top.appendChild(recentPanel());
+  root.appendChild(top);
+
+  root.appendChild(regionTitle("Rows"));
+  root.appendChild(browserPanel("eq"));
+  root.appendChild(browserPanel("option"));
+  root.appendChild(cachePanel());
 
   root.appendChild(regionTitle("Jobs"));
   const dag = el("div", "dag");
@@ -169,17 +253,4 @@ export function buildData() {
   root.appendChild(dag);
   root.appendChild(el("div", "note",
     "Shown in dependency order, left to right. Nothing is triggered from this page yet; the commands are the ones each project already ships or has planned."));
-
-  root.appendChild(regionTitle("Datasets"));
-  root.appendChild(cachePanel());
-  const grid = el("div", "panel-grid wide");
-  grid.appendChild(recentPanel());
-  grid.appendChild(emptyPanel({
-    title: "Quality",
-    meta: "per window: held, missing, denied, sessions without a chain, divergent sessions",
-    tag: "needs vela check",
-    text: "One readiness report per checked window. A refusal is a result and is listed with its reason.",
-    height: 260,
-  }));
-  root.appendChild(grid);
 }

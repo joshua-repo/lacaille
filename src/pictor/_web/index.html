@@ -67,7 +67,11 @@ const state = {
   analysisTab: "portfolio",
   researchTab: "data",
   /* The run Results shows in detail, by id. Kept across live rebuilds. */
-  selectedRun: null
+  selectedRun: null,
+  /* Data's last searches, kept across live rebuilds; null is the latest rows. */
+  eqAnswer: null,
+  optionAnswer: null,
+  coverageOpen: false
 };
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -290,6 +294,163 @@ const when = (iso) => !iso ? DASH : new Date(iso).toLocaleString(
   void 0,
   { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
 );
+const price = (v) => fixed(v, 2);
+const FORMAT = {
+  open: price,
+  high: price,
+  low: price,
+  close: price,
+  bid: price,
+  ask: price,
+  mid: price,
+  strike: price,
+  volume: count,
+  dte: count
+};
+const TEXT = /* @__PURE__ */ new Set(["date", "expiration", "symbol", "right"]);
+const LABEL = { dte: "DTE" };
+const SPECS = {
+  eq: {
+    title: "Equity · daily bars",
+    key: "eqAnswer",
+    fields: [["symbol", "Symbol", "text", 7], ["start", "From", "date"], ["end", "To", "date"]],
+    describe(a) {
+      const q = a.query;
+      if (a.default) return `latest written: ${q.symbol} · its last ${a.rows.length} sessions to ${q.end}`;
+      return `${q.symbol} · ${q.start} → ${q.end} · ${a.rows.length} sessions`;
+    }
+  },
+  option: {
+    title: "Options · one session's chain",
+    key: "optionAnswer",
+    /* The default table picks its own expiration and strikes; carried into the
+       form, they would silently narrow the next search for another symbol. */
+    prefill: ["symbol", "date"],
+    fields: [
+      ["symbol", "Symbol", "text", 7],
+      ["date", "Session", "date"],
+      ["expiration", "Expiration", "date"],
+      ["strike_lo", "Strike from", "number", 7],
+      ["strike_hi", "to", "number", 7],
+      ["right", "Right", "right"]
+    ],
+    describe(a) {
+      const q = a.query;
+      const head = (a.default ? "latest written: " : "") + `${q.symbol} · ${q.date}`;
+      if (a.small) return `${head} · nearest expiration ${q.expiration} · the strikes nearest the close`;
+      return `${head} · ${a.rows.length} contracts`;
+    }
+  }
+};
+function rowsTable(answer) {
+  const table = el("table", "data");
+  const thead = el("thead");
+  const head = el("tr");
+  for (const c of answer.columns) head.appendChild(el("th", TEXT.has(c) ? null : "num", LABEL[c] || c));
+  thead.appendChild(head);
+  table.appendChild(thead);
+  const tbody = el("tbody");
+  for (const r of answer.rows) {
+    const tr = el("tr");
+    for (const c of answer.columns) {
+      const v = r[c];
+      const text = v === null || v === void 0 ? DASH : FORMAT[c] ? FORMAT[c](v) : String(v);
+      tr.appendChild(el("td", TEXT.has(c) ? c === "symbol" ? "sym" : null : "num", text));
+    }
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  return table;
+}
+function input([name, label, kind, size], value) {
+  const field = el("label", "field");
+  field.appendChild(el("span", null, label));
+  let control;
+  if (kind === "right") {
+    control = el("select");
+    for (const [v, text] of [["", "both"], ["C", "calls"], ["P", "puts"]]) {
+      const option = el("option", null, text);
+      option.value = v;
+      control.appendChild(option);
+    }
+  } else {
+    control = el("input");
+    control.type = kind;
+    if (kind === "number") control.step = "any";
+    if (size) control.size = size;
+  }
+  control.name = name;
+  if (value !== null && value !== void 0) control.value = value;
+  field.appendChild(control);
+  return field;
+}
+function browserPanel(kind) {
+  const spec = SPECS[kind];
+  const { root, body } = panel({ title: spec.title, meta: "…", cls: "stack" });
+  const meta = root.querySelector(".panel-meta");
+  body.classList.add("flush");
+  const form = el("form", "search");
+  const answer = () => state[spec.key] || DATA.antlia && DATA.antlia[kind] || { rows: [], columns: [] };
+  function prefilled(a) {
+    const q = a.query || {};
+    const keep = a.default && spec.prefill ? spec.prefill : spec.fields.map((f) => f[0]);
+    return Object.fromEntries(keep.map((name) => [name, q[name]]));
+  }
+  const current = prefilled(answer());
+  for (const f of spec.fields) form.appendChild(input(f, current[f[0]]));
+  const go = el("button", "btn primary", "Search");
+  go.type = "submit";
+  const latest = el("button", "btn", "Latest");
+  latest.type = "button";
+  form.appendChild(go);
+  form.appendChild(latest);
+  const message = el("div", "search-msg");
+  if (!DATA.served) {
+    for (const control of form.elements) control.disabled = true;
+    message.textContent = "A snapshot shows the latest rows only. Open it with pictor serve to search.";
+  }
+  const holder = el("div");
+  function render() {
+    const a = answer();
+    holder.replaceChildren();
+    if (a.error) {
+      meta.textContent = "the store could not be read";
+      holder.appendChild(emptyBody(a.error, 120));
+      return;
+    }
+    meta.textContent = a.query && a.query.symbol ? spec.describe(a) + (a.truncated ? " · the first 200" : "") : "nothing held in this table yet";
+    holder.appendChild(a.rows.length ? rowsTable(a) : emptyBody(a.query && a.query.symbol ? "No rows held for this search." : "Nothing held yet. antlia history fill warms the store.", 120));
+  }
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const params = new URLSearchParams({ table: kind });
+    for (const [k, v] of new FormData(form)) if (v !== "") params.set(k, v);
+    message.textContent = "searching…";
+    try {
+      const response = await fetch("/api/rows?" + params, { cache: "no-store" });
+      const found = await response.json();
+      if (!response.ok) throw new Error(found.error || response.statusText);
+      state[spec.key] = found;
+      message.textContent = "";
+      render();
+    } catch (err) {
+      message.textContent = "search failed: " + err.message;
+    }
+  });
+  latest.addEventListener("click", () => {
+    state[spec.key] = null;
+    form.reset();
+    const q = prefilled(answer());
+    for (const [name] of spec.fields) form.elements[name].value = q[name] ?? "";
+    message.textContent = "";
+    render();
+  });
+  body.appendChild(form);
+  body.appendChild(message);
+  body.appendChild(holder);
+  render();
+  return root;
+}
 const JOBS = [
   {
     name: "plan",
@@ -355,12 +516,20 @@ function headRow(names) {
 function cachePanel() {
   const antlia = DATA.antlia || { holdings: [] };
   const holdings = antlia.holdings || [];
-  const { root, body } = panel({
-    title: "Cache",
+  const { root, body: outer } = panel({
+    title: "Coverage",
     meta: (antlia.store || "the antlia store") + " · from the ledger: what each request settled",
     tag: holdings.length ? holdings.length + " held" : null
   });
-  body.classList.add("flush");
+  outer.classList.add("flush");
+  const fold = el("details", "fold");
+  fold.open = state.coverageOpen;
+  fold.addEventListener("toggle", () => {
+    state.coverageOpen = fold.open;
+  });
+  fold.appendChild(el("summary", null, "one row per table and symbol, the dates held as a band"));
+  outer.appendChild(fold);
+  const body = fold;
   if (antlia.error) {
     body.appendChild(emptyBody("The store could not be read: " + antlia.error, 160));
     return root;
@@ -452,9 +621,73 @@ function recentPanel() {
   body.appendChild(table);
   return root;
 }
+function integrityPanel() {
+  const check = DATA.integrity || { state: "not checked" };
+  const shown = check.state === "running" ? check.last || {} : check;
+  const { root, body } = panel({
+    title: "Integrity",
+    meta: "antlia history check · read-only; --repair stays in the terminal"
+  });
+  body.classList.add("flush");
+  const line = el("div", "check-line");
+  const verdict = el("span", "verdict");
+  if (shown.state === "done" && !shown.problems.length) {
+    verdict.classList.add("good");
+    verdict.textContent = "✓ clean";
+  } else if (shown.state === "done") {
+    verdict.classList.add("critical");
+    verdict.textContent = `✕ ${shown.problems.length} problem${shown.problems.length === 1 ? "" : "s"}`;
+  } else if (shown.state === "error") {
+    verdict.classList.add("critical");
+    verdict.textContent = "✕ the check failed";
+  } else {
+    verdict.textContent = "not checked yet";
+  }
+  line.appendChild(verdict);
+  const when_ = shown.checked_at ? `checked ${when(shown.checked_at)}` + (shown.seconds ? ` in ${shown.seconds}s` : "") : "";
+  line.appendChild(el("span", "muted", check.state === "running" ? "checking now…" + (when_ ? " · last " + when_ : "") : when_));
+  if (DATA.served) {
+    const again = el("button", "btn", check.state === "running" ? "Checking…" : "Check now");
+    again.disabled = check.state === "running";
+    again.addEventListener("click", async () => {
+      again.disabled = true;
+      again.textContent = "Checking…";
+      await fetch("/api/integrity", { method: "POST" });
+    });
+    line.appendChild(again);
+  }
+  body.appendChild(line);
+  if (shown.state === "error") body.appendChild(emptyBody(shown.error, 80));
+  if (shown.state === "done" && shown.problems.length) {
+    const table = el("table", "data");
+    table.appendChild(headRow([["Kind"], ["Detail"], ["Fix"]]));
+    const tbody = el("tbody");
+    for (const p of shown.problems) {
+      tbody.appendChild(row([
+        [p.kind, "sym"],
+        [p.detail + (p.path ? " · " + p.path : "")],
+        [p.repairable ? "antlia history check --repair" : p.advice || DASH, "muted"]
+      ]));
+    }
+    table.appendChild(tbody);
+    body.appendChild(table);
+  }
+  if (!DATA.served && shown.state !== "done") {
+    body.appendChild(el("div", "note pad", "A snapshot does not run the check. pictor serve runs it on start."));
+  }
+  return root;
+}
 function buildData() {
   const root = document.getElementById("dataTab");
   root.replaceChildren();
+  const top = el("div", "panel-grid wide");
+  top.appendChild(integrityPanel());
+  top.appendChild(recentPanel());
+  root.appendChild(top);
+  root.appendChild(regionTitle("Rows"));
+  root.appendChild(browserPanel("eq"));
+  root.appendChild(browserPanel("option"));
+  root.appendChild(cachePanel());
   root.appendChild(regionTitle("Jobs"));
   const dag = el("div", "dag");
   for (const job of JOBS) dag.appendChild(jobNode(job));
@@ -464,18 +697,6 @@ function buildData() {
     "note",
     "Shown in dependency order, left to right. Nothing is triggered from this page yet; the commands are the ones each project already ships or has planned."
   ));
-  root.appendChild(regionTitle("Datasets"));
-  root.appendChild(cachePanel());
-  const grid = el("div", "panel-grid wide");
-  grid.appendChild(recentPanel());
-  grid.appendChild(emptyPanel({
-    title: "Quality",
-    meta: "per window: held, missing, denied, sessions without a chain, divergent sessions",
-    tag: "needs vela check",
-    text: "One readiness report per checked window. A refusal is a result and is listed with its reason.",
-    height: 260
-  }));
-  root.appendChild(grid);
 }
 const PANES = [
   {
@@ -1390,7 +1611,42 @@ goLive(() => {
   .live-dot {
     display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
     background: var(--good); vertical-align: 1px;
-  }</style>
+  }
+
+  /* -- Data: search rows, the integrity line, the coverage fold -------------- */
+  .search {
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px;
+    padding: 12px 18px; border-bottom: 1px solid var(--gridline);
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-muted); }
+  .field input, .field select {
+    font: inherit; font-size: 13px; color: var(--text-primary);
+    padding: 5px 8px; min-height: 30px; background: var(--surface-solid);
+    border: 1px solid var(--border); border-radius: 0;
+  }
+  .field input[type="date"] { min-width: 140px; }
+  .btn {
+    font: inherit; font-size: 13px; min-height: 30px; padding: 5px 14px; cursor: pointer;
+    color: var(--text-primary); background: var(--surface-solid);
+    border: 1px solid var(--border); border-radius: 0;
+  }
+  .btn.primary { color: #fff; background: var(--accent); border-color: var(--accent); }
+  .btn:disabled { cursor: default; opacity: 0.55; }
+  .search-msg { padding: 0 18px; font-size: 12px; color: var(--text-muted); }
+  .search-msg:not(:empty) { padding: 8px 18px; }
+  .check-line {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+    padding: 14px 18px; font-size: 13px;
+  }
+  .check-line .btn { margin-left: auto; }
+  .check-line .muted { color: var(--text-muted); }
+  .verdict { font-weight: 600; color: var(--text-secondary); }
+  .verdict.good { color: var(--good-text); }
+  .verdict.critical { color: var(--critical); }
+  details.fold > summary {
+    padding: 12px 18px; cursor: pointer; font-size: 13px; color: var(--text-secondary);
+  }
+  details.fold[open] > summary { border-bottom: 1px solid var(--gridline); }</style>
 </head>
 <body>
 <div class="page">
