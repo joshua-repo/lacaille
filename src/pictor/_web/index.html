@@ -46,11 +46,258 @@ function goLive(rebuild) {
     rebuild();
   });
   events.addEventListener("reload", () => location.reload());
+  events.addEventListener("job", () => document.dispatchEvent(new Event("pictor:job")));
 }
 async function fetchRun(id) {
   const response = await fetch("/api/run?name=" + encodeURIComponent(id), { cache: "no-store" });
   if (!response.ok) throw new Error("no run " + id);
   return response.json();
+}
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== void 0) node.textContent = text;
+  return node;
+}
+function panel({ title, meta, tag, cls }) {
+  const root = el("section", "panel" + (cls ? " " + cls : ""));
+  const head = el("div", "panel-hd");
+  const left = el("div");
+  left.appendChild(el("h2", null, title));
+  if (meta) left.appendChild(el("div", "panel-meta", meta));
+  head.appendChild(left);
+  if (tag) head.appendChild(el("span", "panel-tag", tag));
+  root.appendChild(head);
+  const body = el("div", "panel-body");
+  root.appendChild(body);
+  return { root, body };
+}
+function emptyBody(text, height) {
+  const node = el("div", "panel-empty", text);
+  if (height) node.style.minHeight = height + "px";
+  return node;
+}
+function emptyPanel({ title, meta, tag, cls, text, height }) {
+  const { root, body } = panel({ title, meta, tag, cls });
+  body.appendChild(emptyBody(text, height));
+  return root;
+}
+function regionTitle(text) {
+  return el("h2", "region-title", text);
+}
+const DASH = "—";
+const absent = (v) => v === null || v === void 0 || typeof v === "number" && !isFinite(v);
+const money = (v) => absent(v) ? DASH : (v < 0 ? "−$" : "$") + Math.abs(v).toLocaleString(void 0, { maximumFractionDigits: 0 });
+const signedPct = (v) => absent(v) ? DASH : (v < 0 ? "−" : "+") + Math.abs(v * 100).toFixed(2) + "%";
+const pct = (v, digits = 1) => absent(v) ? DASH : (v * 100).toFixed(digits) + "%";
+const fixed = (v, digits = 2) => absent(v) ? DASH : v.toFixed(digits);
+const count = (v) => absent(v) ? DASH : v.toLocaleString();
+const when = (iso) => !iso ? DASH : new Date(iso).toLocaleString(
+  void 0,
+  { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
+);
+const watch = { id: null, info: null, text: "", next: 0, recent: [] };
+const consoles = /* @__PURE__ */ new Set();
+let polling = false;
+function serverDown(err) {
+  watch.info = watch.info || {};
+  watch.error = String(err);
+  render();
+}
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    const recent = await fetch("/api/jobs", { cache: "no-store" });
+    if (recent.ok) watch.recent = await recent.json();
+    while (watch.id) {
+      const id = watch.id;
+      const response = await fetch(`/api/job?id=${encodeURIComponent(id)}&from=${watch.next}`, { cache: "no-store" });
+      if (!response.ok || watch.id !== id) break;
+      const info = await response.json();
+      watch.info = info;
+      watch.text += info.output;
+      const grew = info.next > watch.next;
+      watch.next = info.next;
+      if (!grew || info.output.length < 64e3) break;
+    }
+    watch.error = null;
+  } catch (err) {
+    serverDown(err);
+  } finally {
+    polling = false;
+  }
+  render();
+}
+function watchJob(id) {
+  Object.assign(watch, { id, info: null, text: "", next: 0, error: null });
+  poll();
+}
+async function startWatching() {
+  if (!DATA.served) return;
+  document.addEventListener("pictor:job", () => poll());
+  try {
+    const recent = await (await fetch("/api/jobs", { cache: "no-store" })).json();
+    watch.recent = recent;
+    const pick = recent.find((j) => j.state === "running") || recent[0];
+    if (pick) watchJob(pick.id);
+    else render();
+  } catch (err) {
+    serverDown(err);
+  }
+}
+async function startJob(kind, fields, confirm2) {
+  const response = await fetch("/api/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind, fields, confirm: confirm2 })
+  });
+  const answer = await response.json();
+  if (!response.ok) {
+    if (answer.running) watchJob(answer.running);
+    throw new Error(answer.error || response.statusText);
+  }
+  watchJob(answer.id);
+  return answer.id;
+}
+function describe(info) {
+  const f = info.fields || {};
+  if (info.kind === "backtest") return `vela ${f.symbol} ${f.start} → ${f.end}` + (f.label ? ` · ${f.label}` : "");
+  return `${info.kind} ${f.table} ${f.symbol} ${f.start} → ${f.end}` + (f.max_dte ? ` · max DTE ${f.max_dte}` : "");
+}
+const STATE_CLASS = { ok: "good", failed: "critical", lost: "critical", interrupted: "critical" };
+function renderConsole(node) {
+  node.replaceChildren();
+  const info = watch.info;
+  const head = el("div", "check-line");
+  if (watch.error) {
+    head.appendChild(el("span", "verdict critical", "✕ the server stopped answering"));
+    head.appendChild(el("span", "muted", watch.error));
+    node.appendChild(head);
+    return;
+  }
+  if (!info || !info.kind) {
+    head.appendChild(el("span", "muted", "No job yet. Start one above; its output streams here."));
+    node.appendChild(head);
+  } else {
+    const mark = { running: "● running", ok: "✓ ok", failed: "✕ failed", interrupted: "✕ interrupted", lost: "✕ lost" }[info.state] || info.state;
+    head.appendChild(el("span", "verdict " + (STATE_CLASS[info.state] || ""), mark));
+    head.appendChild(el("span", null, describe(info)));
+    head.appendChild(el("span", "muted", `started ${when(info.started)}` + (info.code !== null && info.code !== void 0 ? ` · exit ${info.code}` : "")));
+    if (info.state === "running") {
+      const stop = el("button", "btn", "Cancel");
+      stop.addEventListener("click", () => fetch(`/api/jobs/cancel?id=${encodeURIComponent(info.id)}`, { method: "POST" }));
+      head.appendChild(stop);
+    }
+    if (info.kind === "plan" && info.state === "ok") {
+      const fill = el("button", "btn danger", "Fill what this plan showed · spends requests");
+      fill.addEventListener("click", async () => {
+        const last = watch.text.trim().split("\n").pop() || "";
+        if (!confirm(`Fill ${describe(info).replace(/^plan /, "")}?
+
+This spends metered vendor requests.
+The plan said: ${last}`)) return;
+        try {
+          await startJob("fill", info.fields, info.id);
+        } catch (err) {
+          alert("Not started: " + err.message);
+        }
+      });
+      head.appendChild(fill);
+    }
+    node.appendChild(head);
+    const out = el("pre", "job-output", watch.text || (info.state === "running" ? "waiting for output…" : "(no output)"));
+    node.appendChild(out);
+    requestAnimationFrame(() => {
+      out.scrollTop = out.scrollHeight;
+    });
+  }
+  if (watch.recent.length) {
+    const list = el("div", "job-list");
+    for (const j of watch.recent.slice(0, 8)) {
+      const item = el("button", "job-item" + (j.id === watch.id ? " active" : ""));
+      item.type = "button";
+      item.appendChild(el("span", "verdict " + (STATE_CLASS[j.state] || ""), j.state));
+      item.appendChild(el("span", null, describe(j)));
+      item.appendChild(el("span", "muted", when(j.started)));
+      item.addEventListener("click", () => watchJob(j.id));
+      list.appendChild(item);
+    }
+    node.appendChild(list);
+  }
+}
+function render() {
+  for (const node of [...consoles]) {
+    if (!node.isConnected) {
+      consoles.delete(node);
+      continue;
+    }
+    renderConsole(node);
+  }
+}
+function jobConsole() {
+  const { root, body } = panel({ title: "Job", meta: "the job being watched: live output, cancel; recent jobs below" });
+  body.classList.add("flush");
+  consoles.add(body);
+  renderConsole(body);
+  return root;
+}
+function jobForm({ title, meta, kind, fields, submit, defaults = {} }) {
+  const { root, body } = panel({ title, meta, cls: "stack" });
+  body.classList.add("flush");
+  const form = el("form", "search");
+  for (const [name, label, type, extra] of fields) {
+    const field = el("label", "field");
+    field.appendChild(el("span", null, label));
+    let control;
+    if (type === "select") {
+      control = el("select");
+      for (const [v, text] of extra) {
+        const option = el("option", null, text);
+        option.value = v;
+        control.appendChild(option);
+      }
+    } else {
+      control = el("input");
+      control.type = type;
+      if (type === "number") control.step = "any";
+      if (type === "text") control.size = extra || 8;
+    }
+    control.name = name;
+    if (defaults[name] !== void 0) {
+      if (type === "checkbox") control.checked = !!defaults[name];
+      else control.value = defaults[name];
+    }
+    field.appendChild(control);
+    form.appendChild(field);
+  }
+  const go = el("button", "btn primary", submit);
+  go.type = "submit";
+  form.appendChild(go);
+  const message = el("div", "search-msg");
+  if (!DATA.served) {
+    for (const control of form.elements) control.disabled = true;
+    message.textContent = "A snapshot cannot start jobs. Open the page with pictor serve.";
+  }
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = {};
+    for (const control of form.elements) {
+      if (!control.name) continue;
+      if (control.type === "checkbox") values[control.name] = control.checked;
+      else if (control.value !== "") values[control.name] = control.value;
+    }
+    message.textContent = "starting…";
+    try {
+      const id = await startJob(kind, values);
+      message.textContent = `started ${id} · output below`;
+    } catch (err) {
+      message.textContent = "not started: " + err.message;
+    }
+  });
+  body.appendChild(form);
+  body.appendChild(message);
+  return root;
 }
 function wireTabs(bar, attr, panes, onShow2) {
   bar.addEventListener("click", (e) => {
@@ -73,12 +320,6 @@ const state = {
   optionAnswer: null,
   coverageOpen: false
 };
-function el(tag, cls, text) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text !== void 0) node.textContent = text;
-  return node;
-}
 const NS = "http://www.w3.org/2000/svg";
 function svg(tag, attrs = {}) {
   const node = document.createElementNS(NS, tag);
@@ -257,43 +498,6 @@ function band({ held, denied }, domain, label) {
   }
   return root;
 }
-function panel({ title, meta, tag, cls }) {
-  const root = el("section", "panel" + (cls ? " " + cls : ""));
-  const head = el("div", "panel-hd");
-  const left = el("div");
-  left.appendChild(el("h2", null, title));
-  if (meta) left.appendChild(el("div", "panel-meta", meta));
-  head.appendChild(left);
-  if (tag) head.appendChild(el("span", "panel-tag", tag));
-  root.appendChild(head);
-  const body = el("div", "panel-body");
-  root.appendChild(body);
-  return { root, body };
-}
-function emptyBody(text, height) {
-  const node = el("div", "panel-empty", text);
-  if (height) node.style.minHeight = height + "px";
-  return node;
-}
-function emptyPanel({ title, meta, tag, cls, text, height }) {
-  const { root, body } = panel({ title, meta, tag, cls });
-  body.appendChild(emptyBody(text, height));
-  return root;
-}
-function regionTitle(text) {
-  return el("h2", "region-title", text);
-}
-const DASH = "—";
-const absent = (v) => v === null || v === void 0 || typeof v === "number" && !isFinite(v);
-const money = (v) => absent(v) ? DASH : (v < 0 ? "−$" : "$") + Math.abs(v).toLocaleString(void 0, { maximumFractionDigits: 0 });
-const signedPct = (v) => absent(v) ? DASH : (v < 0 ? "−" : "+") + Math.abs(v * 100).toFixed(2) + "%";
-const pct = (v, digits = 1) => absent(v) ? DASH : (v * 100).toFixed(digits) + "%";
-const fixed = (v, digits = 2) => absent(v) ? DASH : v.toFixed(digits);
-const count = (v) => absent(v) ? DASH : v.toLocaleString();
-const when = (iso) => !iso ? DASH : new Date(iso).toLocaleString(
-  void 0,
-  { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
-);
 const price = (v) => fixed(v, 2);
 const FORMAT = {
   open: price,
@@ -410,7 +614,7 @@ function browserPanel(kind) {
     message.textContent = "A snapshot shows the latest rows only. Open it with pictor serve to search.";
   }
   const holder = el("div");
-  function render() {
+  function render2() {
     const a = answer();
     holder.replaceChildren();
     if (a.error) {
@@ -432,7 +636,7 @@ function browserPanel(kind) {
       if (!response.ok) throw new Error(found.error || response.statusText);
       state[spec.key] = found;
       message.textContent = "";
-      render();
+      render2();
     } catch (err) {
       message.textContent = "search failed: " + err.message;
     }
@@ -443,58 +647,13 @@ function browserPanel(kind) {
     const q = prefilled(answer());
     for (const [name] of spec.fields) form.elements[name].value = q[name] ?? "";
     message.textContent = "";
-    render();
+    render2();
   });
   body.appendChild(form);
   body.appendChild(message);
   body.appendChild(holder);
-  render();
+  render2();
   return root;
-}
-const JOBS = [
-  {
-    name: "plan",
-    owner: "antlia",
-    command: "antlia history plan",
-    what: "What a fill would ask the vendor for, without asking."
-  },
-  {
-    name: "fill",
-    owner: "antlia",
-    command: "antlia history fill",
-    what: "Fetch what is missing and append it to the store. Spends metered requests."
-  },
-  {
-    name: "check",
-    owner: "antlia",
-    command: "antlia history check",
-    what: "Unreadable files, leaked writes, ledger mismatches."
-  },
-  {
-    name: "readiness",
-    owner: "vela",
-    command: "vela check",
-    what: "Is this window runnable, and if not, why. Writes readiness.json.",
-    pending: true
-  },
-  {
-    name: "combo",
-    owner: "vela",
-    command: "vela combo",
-    what: "Run every cell of a parameter grid against one pinned dataset.",
-    pending: true
-  }
-];
-function jobNode(job) {
-  const node = el("div", "dag-node");
-  const head = el("div", "dag-hd");
-  head.appendChild(el("span", "dag-name", job.name));
-  head.appendChild(el("span", "dag-owner", job.owner));
-  node.appendChild(head);
-  node.appendChild(el("code", "dag-cmd", job.command));
-  node.appendChild(el("div", "dag-what", job.what));
-  node.appendChild(el("div", "dag-state", job.pending ? "not built in vela yet" : "not wired"));
-  return node;
 }
 function row(cells) {
   const tr = el("tr");
@@ -684,19 +843,35 @@ function buildData() {
   top.appendChild(integrityPanel());
   top.appendChild(recentPanel());
   root.appendChild(top);
+  root.appendChild(regionTitle("Fetch"));
+  const jobs = el("div", "panel-grid wide");
+  const option = DATA.antlia && DATA.antlia.option && DATA.antlia.option.query || {};
+  jobs.appendChild(jobForm({
+    title: "Plan, then fill",
+    meta: "a plan asks nothing of the vendor; a fill is offered only under a plan that finished ok",
+    kind: "plan",
+    submit: "Plan (free)",
+    defaults: { table: "option_eod", symbol: option.symbol || "", max_dte: 45 },
+    fields: [
+      ["table", "Table", "select", [
+        ["option_eod", "option_eod"],
+        ["equity_eod", "equity_eod"],
+        ["split", "split"],
+        ["dividend", "dividend"],
+        ["earnings", "earnings"]
+      ]],
+      ["symbol", "Symbol", "text", 7],
+      ["start", "From", "date"],
+      ["end", "To", "date"],
+      ["max_dte", "Max DTE (options)", "number"]
+    ]
+  }));
+  jobs.appendChild(jobConsole());
+  root.appendChild(jobs);
   root.appendChild(regionTitle("Rows"));
   root.appendChild(browserPanel("eq"));
   root.appendChild(browserPanel("option"));
   root.appendChild(cachePanel());
-  root.appendChild(regionTitle("Jobs"));
-  const dag = el("div", "dag");
-  for (const job of JOBS) dag.appendChild(jobNode(job));
-  root.appendChild(dag);
-  root.appendChild(el(
-    "div",
-    "note",
-    "Shown in dependency order, left to right. Nothing is triggered from this page yet; the commands are the ones each project already ships or has planned."
-  ));
 }
 const PANES = [
   {
@@ -997,6 +1172,30 @@ function buildResults() {
   const vela = DATA.vela || { runs: [] };
   const runs = vela.runs || [];
   if (!runs.some((r) => r.id === state.selectedRun)) state.selectedRun = runs.length ? runs[0].id : null;
+  const launch = el("div", "panel-grid wide");
+  const latest = DATA.antlia && DATA.antlia.option && DATA.antlia.option.query || {};
+  launch.appendChild(jobForm({
+    title: "Backtest",
+    meta: "a vertical spread from the cached store; vela never fetches from here",
+    kind: "backtest",
+    submit: "Run backtest",
+    defaults: { symbol: latest.symbol || "", max_dte: 45, right: "P" },
+    fields: [
+      ["symbol", "Symbol", "text", 7],
+      ["start", "From", "date"],
+      ["end", "To", "date"],
+      ["max_dte", "Max DTE (as filled)", "number"],
+      ["right", "Right", "select", [["P", "P · credit"], ["C", "C · debit"]]],
+      ["moneyness", "Moneyness", "number"],
+      ["width", "Width $", "number"],
+      ["iv_rank", "IV rank gate", "number"],
+      ["envelope", "Envelope", "checkbox"],
+      ["breakeven", "Break-even", "checkbox"],
+      ["label", "Label", "text", 10]
+    ]
+  }));
+  launch.appendChild(jobConsole());
+  root.appendChild(launch);
   const { root: list, body } = panel({
     title: "Runs",
     meta: (vela.root || "vela's runs folder") + " · every run, newest first, the null beside a gated one",
@@ -1080,7 +1279,8 @@ goLive(() => {
   buildData();
   buildResults();
   onShow();
-});</script>
+});
+startWatching();</script>
   <style rel="stylesheet" crossorigin>:root {
     color-scheme: light;
     /* Cool, not warm. The old ground was a cream/copper scheme lifted from the
@@ -1646,7 +1846,27 @@ goLive(() => {
   details.fold > summary {
     padding: 12px 18px; cursor: pointer; font-size: 13px; color: var(--text-secondary);
   }
-  details.fold[open] > summary { border-bottom: 1px solid var(--gridline); }</style>
+  details.fold[open] > summary { border-bottom: 1px solid var(--gridline); }
+
+
+  /* -- jobs: the console and its list ---------------------------------------- */
+  .btn.danger { color: #fff; background: var(--critical); border-color: var(--critical); }
+  .job-output {
+    margin: 0; padding: 12px 18px; max-height: 280px; overflow: auto;
+    font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: var(--text-primary); white-space: pre-wrap; word-break: break-word;
+    border-top: 1px solid var(--gridline);
+  }
+  .job-list { display: flex; flex-direction: column; border-top: 1px solid var(--gridline); }
+  .job-item {
+    display: grid; grid-template-columns: 90px 1fr auto; gap: 12px; align-items: baseline;
+    padding: 7px 18px; font: inherit; font-size: 12px; text-align: left; cursor: pointer;
+    color: var(--text-secondary); background: transparent; border: none;
+    border-bottom: 1px solid var(--gridline);
+  }
+  .job-item:hover, .job-item.active { background: var(--accent-wash); }
+  .job-item .muted { color: var(--text-muted); }
+  .field input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; margin: 6px 0; }</style>
 </head>
 <body>
 <div class="page">

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -165,3 +166,52 @@ def test_the_integrity_check_runs_on_request_and_once_at_a_time(runs):
             break
         threading.Event().wait(0.02)
     assert hub.payload["integrity"] == {"state": "done", "problems": []}
+
+
+def post(url, body):
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=5) as r:
+        return r.status, json.loads(r.read())
+
+
+@pytest.fixture
+def job_server(runs, tmp_path, monkeypatch):
+    from pictor import jobs
+
+    monkeypatch.setenv("ANTLIA_STORE", str(tmp_path / "store"))
+    monkeypatch.setenv("LACAILLE_JOBS", str(tmp_path / "jobs"))
+    spec = jobs.KINDS["plan"]
+    monkeypatch.setitem(jobs.KINDS, "plan", jobs.Kind(
+        "plan", "", False, spec.clean, lambda f: [sys.executable, "-c", "import time; time.sleep(5)"]))
+    hub = serve.Hub(lambda: payload.build(served=True, runs_root=runs))
+    runner = jobs.Runner(hub.send)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), serve.handler_for(hub, runs, runner))
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield runner, f"http://127.0.0.1:{httpd.server_address[1]}/"
+    for job in runner.jobs.values():
+        runner.cancel(job.id)
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_jobs_start_refuse_and_report(job_server):
+    runner, url = job_server
+    fields = {"table": "equity_eod", "symbol": "AAPL", "start": "2026-01-02", "end": "2026-01-09"}
+    status, started = post(url + "api/jobs", {"kind": "plan", "fields": fields})
+    assert status == 202
+    with pytest.raises(urllib.error.HTTPError) as busy:
+        post(url + "api/jobs", {"kind": "plan", "fields": fields})
+    assert busy.value.code == 409 and json.loads(busy.value.read())["running"] == started["id"]
+    busy.value.close()
+    with pytest.raises(urllib.error.HTTPError) as bad:
+        post(url + "api/jobs", {"kind": "fill", "fields": fields})
+    assert bad.value.code == 400
+    bad.value.close()
+    listed = json.loads(get(url + "api/jobs")[2])
+    assert listed[0]["id"] == started["id"] and listed[0]["state"] == "running"
+    one = json.loads(get(url + f"api/job?id={started['id']}&from=0")[2])
+    assert one["kind"] == "plan" and one["offset"] == 0
+    status, cancelled = post(url + f"api/jobs/cancel?id={started['id']}", {})
+    assert cancelled == {"cancelled": True}

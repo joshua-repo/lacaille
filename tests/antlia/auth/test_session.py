@@ -317,3 +317,85 @@ def test_a_refused_connection_is_logged_then_raised(fake, caplog, monkeypatch):
     (record,) = caplog.records
     assert (record.kind, record.levelname) == ("auth.connect_failed", "WARNING")
     assert record.data["error"] == "ConnectionFailed" and "connection refused" in record.msg
+
+
+# -- one session per account, across processes (SourceSpec.one_session) -----
+
+
+HOLD = """
+import os, sys, time
+from antlia.auth import sessionlock
+held = sessionlock.acquire("fake")
+print("held", flush=True)
+time.sleep(30)
+"""
+
+
+@pytest.fixture
+def exclusive(fake, monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setattr(fake, "spec", replace(fake.spec, one_session=True))
+    return fake
+
+
+def holder():
+    import subprocess
+    import sys
+
+    proc = subprocess.Popen([sys.executable, "-c", HOLD], stdout=subprocess.PIPE, text=True)
+    assert proc.stdout is not None
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def test_a_second_process_is_refused_and_told_who_holds_it(exclusive):
+    from antlia.auth import SessionBusy
+
+    proc = holder()
+    try:
+        with pytest.raises(SessionBusy, match=f"pid {proc.pid}"), auth.session("fake"):
+            pass
+        assert exclusive.connects == 0  # nothing reached the vendor
+    finally:
+        proc.kill()
+        proc.wait()
+    # The kernel dropped the dead holder's lock: no stale lock to clear.
+    with auth.session("fake"):
+        pass
+    assert exclusive.connects == 1
+
+
+def test_the_lock_is_held_while_pooled_and_dropped_on_close(exclusive):
+    import subprocess
+    import sys
+
+    probe = "from antlia.auth import sessionlock; sessionlock.acquire('fake')"
+    with auth.session("fake"):
+        pass
+    busy = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+    assert "SessionBusy" in busy.stderr  # pooled after the with block: still ours
+    auth.close("fake")
+    assert subprocess.run([sys.executable, "-c", probe]).returncode == 0
+
+
+def test_a_failed_connect_lets_go_of_the_lock(exclusive, monkeypatch):
+    import subprocess
+    import sys
+
+    def refuse(cred, limiter):
+        raise OSError("refused")
+
+    monkeypatch.setattr(exclusive, "connect", refuse)
+    with pytest.raises(ConnectionFailed), auth.session("fake"):
+        pass
+    probe = "from antlia.auth import sessionlock; sessionlock.acquire('fake')"
+    assert subprocess.run([sys.executable, "-c", probe]).returncode == 0
+
+
+def test_a_source_without_the_flag_takes_no_lock(fake, tmp_path):
+    with auth.session("fake"):
+        pass
+    from antlia.auth import sessionlock
+
+    assert not sessionlock.path_for("fake").exists()

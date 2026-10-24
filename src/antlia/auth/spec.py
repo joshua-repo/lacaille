@@ -80,6 +80,11 @@ class SourceSpec:
     #: False serialises access to a pooled session, because the alternative for
     #: a single-threaded SDK is not a race but a deadlock.
     thread_safe: bool = True
+    #: Whether the vendor allows only one session per account, across every
+    #: process: then a cross-process lock is taken before connecting, and a
+    #: second process is refused (`SessionBusy`) rather than allowed to
+    #: invalidate the first. ThetaData's.
+    one_session: bool = False
     doc: str = ""
     #: Fields whose value identifies the session; two requests agreeing on
     #: these share one connection. Empty means "all resolved fields".

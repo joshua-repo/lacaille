@@ -1,5 +1,6 @@
 import { DATA } from "./data.js";
 import { goLive } from "./live.js";
+import { startWatching } from "./views/jobs.js";
 import { wireTabs } from "./nav.js";
 import { state } from "./state.js";
 import { buildData } from "./views/datasets.js";
@@ -69,3 +70,4 @@ goLive(() => {
   buildResults();
   onShow();
 });
+startWatching();

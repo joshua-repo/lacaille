@@ -4,6 +4,7 @@ import { DATA } from "../data.js";
 import { el } from "../dom.js";
 import { DASH, count, fixed, money, pct, signedPct, when } from "../format.js";
 import { fetchRun } from "../live.js";
+import { jobConsole, jobForm } from "./jobs.js";
 import { state } from "../state.js";
 
 /* Research > Results.
@@ -140,6 +141,26 @@ export function buildResults() {
   const vela = DATA.vela || {runs: []};
   const runs = vela.runs || [];
   if (!runs.some(r => r.id === state.selectedRun)) state.selectedRun = runs.length ? runs[0].id : null;
+
+  const launch = el("div", "panel-grid wide");
+  const latest = (DATA.antlia && DATA.antlia.option && DATA.antlia.option.query) || {};
+  launch.appendChild(jobForm({
+    title: "Backtest",
+    meta: "a vertical spread from the cached store; vela never fetches from here",
+    kind: "backtest",
+    submit: "Run backtest",
+    defaults: {symbol: latest.symbol || "", max_dte: 45, right: "P"},
+    fields: [
+      ["symbol", "Symbol", "text", 7], ["start", "From", "date"], ["end", "To", "date"],
+      ["max_dte", "Max DTE (as filled)", "number"],
+      ["right", "Right", "select", [["P", "P · credit"], ["C", "C · debit"]]],
+      ["moneyness", "Moneyness", "number"], ["width", "Width $", "number"],
+      ["iv_rank", "IV rank gate", "number"], ["envelope", "Envelope", "checkbox"],
+      ["breakeven", "Break-even", "checkbox"], ["label", "Label", "text", 10],
+    ],
+  }));
+  launch.appendChild(jobConsole());
+  root.appendChild(launch);
 
   const {root: list, body} = panel({
     title: "Runs",

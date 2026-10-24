@@ -164,12 +164,20 @@ source_modules = [
 ]
 forbidden_modules = ["vela.run"]
 
+# Running jobs is not "anything drawn": the runner lives in pictor for now
+# (root CLAUDE.md, "Orchestration") and must stay movable to a package of its own.
+[[tool.importlinter.contracts]]
+name = "pictor.jobs imports no rendering code"
+type = "forbidden"
+source_modules = ["pictor.jobs"]
+forbidden_modules = ["pictor.charts", "pictor.publish", "pictor.serve", "matplotlib"]
+
 [[tool.importlinter.contracts]]
 name = "nothing in pictor imports its CLI"
 type = "forbidden"
 source_modules = [
-    "pictor.browse", "pictor.charts", "pictor.payload", "pictor.publish", "pictor.serve",
-    "pictor.status",
+    "pictor.browse", "pictor.charts", "pictor.jobs", "pictor.payload", "pictor.publish",
+    "pictor.serve", "pictor.status",
     "pictor.watchlist",
 ]
 forbidden_modules = ["pictor.cli"]
@@ -183,7 +191,7 @@ source_modules = [
     "antlia.schema",
     "antlia.auth", "antlia.auth.base", "antlia.auth.credentials", "antlia.auth.errors",
     "antlia.auth.fred", "antlia.auth.ibkr", "antlia.auth.pool", "antlia.auth.ratelimit",
-    "antlia.auth.registry", "antlia.auth.spec", "antlia.auth.thetadata", "antlia.auth.trading212",
+    "antlia.auth.registry", "antlia.auth.sessionlock", "antlia.auth.spec", "antlia.auth.thetadata", "antlia.auth.trading212",
     "antlia.auth.yfinance",
     "antlia.gateway", "antlia.gateway.base", "antlia.gateway.control", "antlia.gateway.errors",
     "antlia.gateway.ibc", "antlia.gateway.ibkr", "antlia.gateway.reads", "antlia.gateway.registry",
