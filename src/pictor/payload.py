@@ -14,6 +14,7 @@ vendor session.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -158,8 +159,68 @@ def vela_section(root: Path | None = None) -> dict:
     except (RunError, OSError, ValueError, KeyError) as exc:
         section["error"] = f"{type(exc).__name__}: {exc}"
         return section
-    section["runs"] = [run_row(r, root) for r in reversed(found)]
+    singles: list[Run] = []
+    cells: dict[Path, list[Run]] = {}
+    for r in found:
+        folder = r.path.parent.parent
+        if r.path.parent.name == "cells" and (folder / "combo.json").is_file():
+            cells.setdefault(folder, []).append(r)
+        else:
+            singles.append(r)
+    section["runs"] = [run_row(r, root) for r in reversed(singles)]
+    combos = [combo_row(folder, members, root) for folder, members in cells.items()]
+    section["combos"] = sorted(combos, key=lambda c: c["run_at"] or "", reverse=True)
     return section
+
+
+def _half(half: dict | None) -> dict | None:
+    if not half:
+        return None
+    trades, curve = half.get("trades") or {}, half.get("curve") or {}
+    return {
+        "trades": trades.get("n"),
+        "net": trades.get("total_pnl"),
+        "t_stat": trades.get("t_stat"),
+        "excess": curve.get("excess_return"),
+    }
+
+
+def combo_row(folder: Path, members: list[Run], root: Path) -> dict:
+    """One combo and its cells, in cell order: nothing here is sorted by result."""
+    try:
+        record = json.loads((folder / "combo.json").read_text())
+    except (OSError, ValueError) as exc:
+        record = {"error": f"{type(exc).__name__}: {exc}"}
+    cells = []
+    for run in sorted(members, key=lambda r: (r.summary.get("cell") or {}).get("n", 0)):
+        s = run.summary
+        split = s.get("split") or {}
+        null_split = (s.get("null") or {}).get("split") or {}
+        cell = s.get("cell") or {}
+        cells.append(
+            {
+                "n": cell.get("n"),
+                "values": cell.get("values") or {},
+                "id": run_id(run, root),
+                "strategy": (s.get("strategy") or {}).get("name"),
+                "in_sample": _half(split.get("in_sample")),
+                "out_of_sample": _half(split.get("out_of_sample")),
+                "null_in_sample": _half(null_split.get("in_sample")),
+                "declined": (s.get("results") or {}).get("declined") or {},
+            }
+        )
+    return {
+        "id": folder.relative_to(root).as_posix(),
+        "label": record.get("label"),
+        "run_at": record.get("run_at"),
+        "symbol": (record.get("data") or {}).get("symbol"),
+        "count": record.get("count"),
+        "axes": record.get("axes") or {},
+        "split": record.get("split") or {},
+        "config": record.get("config") or {},
+        "error": record.get("error"),
+        "cells": cells,
+    }
 
 
 def strategy_files() -> list[str]:

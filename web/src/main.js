@@ -23,7 +23,7 @@ const SUBTITLES = {
   },
   research: {
     data: () => "fixed datasets · what is cached, what last happened to it · " + generated(),
-    parameters: () => "one combo config · any value given as a list is an axis",
+    parameters: () => state.selectedCombo ? "the picked combo: its axes, its cells, its file" : "one combo config · any value given as a list is an axis",
     results: () => (DATA.vela ? DATA.vela.runs.length : 0) + " runs · every one listed, the null beside a gated run · " + generated(),
   },
 };
@@ -68,6 +68,7 @@ onShow();
 goLive(() => {
   buildData();
   buildResults();
+  buildParameters();
   onShow();
 });
 startWatching();

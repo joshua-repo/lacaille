@@ -486,6 +486,7 @@
   .chart-svg .dot { fill: var(--cat-blue); stroke: var(--surface-solid); stroke-width: 2; }
   .chart-svg .end-label { fill: var(--text-primary); font-size: 12px; font-weight: 600; }
   .chart-svg .crosshair { stroke: var(--text-muted); stroke-width: 1; }
+  .chart-svg .marker { stroke: var(--text-muted); stroke-width: 1; opacity: 0.7; }
   .chart-tip {
     position: absolute; top: 0; pointer-events: none; white-space: nowrap;
     padding: 6px 9px; font-size: 12px; color: var(--text-secondary);
