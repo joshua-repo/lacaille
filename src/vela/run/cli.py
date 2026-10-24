@@ -2,6 +2,12 @@
 
     vela SYMBOL --start 2020-01-02 --end 2020-12-31
     vela SYMBOL --start ... --end ... --iv-rank 0.5 --breakeven
+    vela config/long-call.toml [--envelope] [--breakeven] [--as-of ...]
+
+Two ways in, one way through. The flags describe a vertical spread, as they
+always have (pictor's jobs and `pictor post` depend on them); a `.toml` file
+describes any strategy the components can build (`vela.run.spec`). The
+suffix decides, not a subcommand -- `vela run` would read as the ticker RUN.
 
 The layering rule holds here: this imports the rest of vela, and nothing in
 vela imports it. A runner is a consumer of the engine.
@@ -42,8 +48,9 @@ import datetime as dt
 import math
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 from antlia import eventlog
 from vela.data.guards import CorporateActionSuspected
@@ -55,6 +62,8 @@ from vela.run import studies
 from vela.run.artifacts import runs_root, write_run
 from vela.run.config import DEFAULTS as D
 from vela.run.config import RunConfig
+from vela.run.spec import RunSpec, SpecError
+from vela.run.spec import load as load_spec
 from vela.strategy.gate import AlwaysOpen
 
 #: Haircuts probed by `--breakeven`, in half-spreads.
@@ -227,18 +236,96 @@ def config_from(args: argparse.Namespace) -> RunConfig:
     )
 
 
+def build_file_parser() -> argparse.ArgumentParser:
+    """The flags a strategy file still takes: they are about this invocation,
+    not the strategy."""
+    parser = argparse.ArgumentParser(
+        prog="vela", description="Backtest the strategy a TOML file describes, from cached data."
+    )
+    parser.add_argument("file", help="a strategy file (config/*.toml)")
+    parser.add_argument(
+        "--as-of",
+        default=None,
+        metavar="TIMESTAMP",
+        help="read the store as it stood then; overrides the file's data.as_of",
+    )
+    parser.add_argument(
+        "--out", default=None, help=f"runs root (default: {runs_root()}); - writes nothing"
+    )
+    parser.add_argument("--label", default=None, help="overrides the file's label")
+    parser.add_argument("--envelope", action="store_true", help="add the intraday-stop bound")
+    parser.add_argument(
+        "--breakeven", action="store_true", help="probe the haircut where P&L crosses zero"
+    )
+    parser.add_argument("--fetch", action="store_true", help="fill gaps from the vendor (metered)")
+    return parser
+
+
 @eventlog.command("vela")
 def main(argv: Sequence[str] | None = None) -> int:
-    args = parse(argv)
+    given = list(sys.argv[1:] if argv is None else argv)
+    if given and given[0].endswith(".toml"):
+        return _main_file(given)
 
+    args = parse(argv)
+    config = config_from(args)
+    gated = f"IVRank(>={args.iv_rank:g})" if args.iv_rank is not None else None
+    return _execute(
+        config,
+        config,
+        gated=gated,
+        header=lambda market: _header(args, market),
+        args=args,
+        invocation={"argv": given, "args": vars(args)},
+    )
+
+
+def _main_file(given: list[str]) -> int:
+    args = build_file_parser().parse_args(given)
+    if args.out is None:
+        args.out = str(runs_root())
+    try:
+        spec = load_spec(args.file)
+        if args.as_of is not None:
+            spec = spec.with_data(as_of=_as_of(args.as_of))
+    except SpecError as exc:
+        print(f"vela: {exc}", file=sys.stderr)
+        return 2
+    args.label = args.label or spec.label
+    args.cash_rate = spec.config.carry
+    gated = spec.strategy().gate.name if spec.gated else None
+    return _execute(
+        spec,
+        spec.config,
+        gated=gated,
+        header=lambda market: _spec_header(spec, market),
+        args=args,
+        invocation={"argv": given, "args": vars(args)},
+        config={"path": spec.path, "file": spec.raw},
+    )
+
+
+def _execute(
+    recipe: studies.Recipe,
+    data: RunConfig,
+    *,
+    gated: str | None,
+    header: Callable[[MarketView], str],
+    args: argparse.Namespace,
+    invocation: dict[str, Any],
+    config: dict[str, Any] | None = None,
+) -> int:
+    """Load, run, run the null and the studies asked for, print, write.
+
+    One path for flags and for files, so a strategy file and the flags it
+    could equally be written as produce the same artifacts."""
     if not args.fetch:
         # Provably offline: a covered read costs no vendor requests and never
         # authenticates. Set before antlia is touched.
         os.environ["ANTLIA_HISTORY_FETCH"] = "0"
 
-    config = config_from(args)
     try:
-        market = config.load()
+        market = data.load()
     except CorporateActionSuspected as exc:
         print(f"refusing to run:\n{exc}", file=sys.stderr)
         return EXIT_REFUSED
@@ -247,50 +334,47 @@ def main(argv: Sequence[str] | None = None) -> int:
         if kind is None:
             raise  # a bug, not a data problem: exit 1 with its traceback
         if kind == "missing":
-            _explain_missing_data(args, exc)
+            _explain_missing_data(data, exc)
         else:
             print(f"cannot run: {exc}", file=sys.stderr)
         return _EXIT_FOR[kind]
 
-    engine = config.engine()
+    engine = recipe.engine()
 
-    gated = studies.run(market, engine, config)
+    result = studies.run(market, engine, recipe)
     # An ungated run is its own null; a gated one is read against one.
-    null = None if args.iv_rank is None else studies.run(market, engine, config, AlwaysOpen())
-    print(_header(args, market))
-    if null is None:
-        _report("no gate (null)", gated, args.cash_rate)
+    null = None if gated is None else studies.run(market, engine, recipe, AlwaysOpen())
+    print(header(market))
+    if gated is None or null is None:
+        _report("no gate (null)", result, data.carry)
     else:
-        _report(f"IVRank(>={args.iv_rank:g})", gated, args.cash_rate)
-        _report("no gate (null)", null, args.cash_rate)
+        _report(gated, result, data.carry)
+        _report("no gate (null)", null, data.carry)
         print("\n  A gated result that does not beat its own null has shown nothing.")
 
-    _report_quality(gated)
+    _report_quality(result)
 
-    envelope = studies.envelope(market, engine, config) if args.envelope else None
+    envelope = studies.envelope(market, engine, recipe) if args.envelope else None
     if envelope is not None:
         _report_envelope(envelope)
 
-    breakeven = studies.breakeven(market, config) if args.breakeven else None
+    breakeven = studies.breakeven(market, recipe) if args.breakeven else None
     if breakeven is not None:
         _report_breakeven(breakeven)
 
     if args.out != "-":
-        strategy = config.strategy()
         path = write_run(
-            gated,
-            Path(args.out).expanduser() / args.symbol.lower(),
+            result,
+            Path(args.out).expanduser() / data.symbol.lower(),
             market=market,
             engine=engine,
-            strategy=strategy,
+            strategy=recipe.strategy(),
             label=args.label,
             null=null,
             envelope=envelope,
             breakeven=breakeven,
-            invocation={
-                "argv": list(sys.argv[1:] if argv is None else argv),
-                "args": vars(args),
-            },
+            invocation=invocation,
+            config=config,
         )
         print(f"\nartifacts: {path}")
     return EXIT_OK
@@ -328,6 +412,30 @@ def _header(args: argparse.Namespace, market: MarketView) -> str:
         f"  fills cross {args.haircut:g} half-spreads at ${args.commission:g}/contract; "
         f"cash earns {args.cash_rate:.2%}\n"
     )
+
+
+def _spec_header(spec: RunSpec, market: MarketView) -> str:
+    first, last = market.sessions[0], market.sessions[-1]
+    move = market.bar(last).close / market.bar(first).close - 1
+    c = spec.config
+    exits = ", ".join(_describe_exit(rule) for rule in spec.exits) or "held to expiry"
+    return (
+        f"\n{c.symbol}  {first} .. {last}  ({len(market.sessions)} sessions, "
+        f"underlying {move:+.1%})\n"
+        f"  data {market.version}\n"
+        f"  corporate actions: {market.corporate_actions}\n"
+        f"  {spec.strategy().name}, {spec.expiry.dte[0]}-{spec.expiry.dte[1]} DTE; exits: {exits}\n"
+        f"  fills cross {c.haircut:g} half-spreads at ${c.commission:g}/contract; "
+        f"cash earns {c.carry:.2%}\n"
+        f"  from {spec.path}\n"
+    )
+
+
+def _describe_exit(rule: object) -> str:
+    at, of, dte = (getattr(rule, k, None) for k in ("at", "of", "dte"))
+    if dte is not None:
+        return f"time {dte}d"
+    return f"{type(rule).__name__} {at:g} of {of}"
 
 
 def _report(label: str, result: Result, cash_rate: float) -> None:
@@ -418,7 +526,7 @@ def _report_breakeven(breakeven: studies.Breakeven) -> None:
         )
 
 
-def _explain_missing_data(args: argparse.Namespace, exc: Exception) -> None:
+def _explain_missing_data(args: RunConfig | argparse.Namespace, exc: Exception) -> None:
     """Say exactly what to run. Never fetch an hour of data from inside a run."""
     print(f"cannot run: {exc}\n", file=sys.stderr)
     print("Warm the cache first. `plan` costs no vendor requests -- run it:", file=sys.stderr)

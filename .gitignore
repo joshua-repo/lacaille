@@ -57,3 +57,8 @@ AGENTS.md
 /web/node_modules/
 # CloudBase tooling scratch; regenerated on demand, nothing here reads it
 /.cloudbase/
+
+# Strategy files name real symbols, windows and parameters: research identity.
+# One placeholder example is committed.
+/config/*
+!/config/example.toml

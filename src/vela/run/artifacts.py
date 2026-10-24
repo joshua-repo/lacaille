@@ -90,6 +90,7 @@ def write_run(
     null: Result | None = None,
     envelope: studies.Envelope | None = None,
     breakeven: studies.Breakeven | None = None,
+    config: dict[str, Any] | None = None,
 ) -> Path:
     """Write one run under `directory`, returning the directory it created."""
     stamp = _stamp()
@@ -109,6 +110,7 @@ def write_run(
                 null=null,
                 envelope=envelope,
                 breakeven=breakeven,
+                config=config,
             ),
             indent=2,
         )
@@ -129,6 +131,7 @@ def summary(
     null: Result | None = None,
     envelope: studies.Envelope | None = None,
     breakeven: studies.Breakeven | None = None,
+    config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The provenance record: what ran, over what, and what came out.
 
@@ -224,6 +227,9 @@ def summary(
         }
     if invocation is not None:
         record["invocation"] = invocation
+    if config is not None:
+        # The strategy file as parsed, and where it was: what a file run ran.
+        record["config"] = config
     cleaned: dict[str, Any] = _clean(record)
     return cleaned
 
@@ -315,8 +321,15 @@ def _params(obj: object) -> dict[str, Any]:
             # A component can hold another -- a strategy holds its gate, which
             # holds its own parameters. Recording only the class name would
             # lose the numbers that produced the result.
-            record[field.name] = _params(value) if _is_component(value) else value
+            record[field.name] = _param(value)
     return record
+
+
+def _param(value: object) -> Any:
+    # A strategy built from parts holds a tuple of them (its exit rules).
+    if isinstance(value, (tuple, list)) and any(_is_component(v) for v in value):
+        return [_param(v) for v in value]
+    return _params(value) if _is_component(value) else value
 
 
 def _is_component(value: object) -> bool:
