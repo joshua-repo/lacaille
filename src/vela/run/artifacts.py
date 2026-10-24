@@ -35,11 +35,15 @@ from typing import Any
 from vela.data.market import DataVersion, MarketView
 from vela.engine.loop import BacktestEngine
 from vela.engine.results import Result
-from vela.metrics.curve import curve_stats
-from vela.metrics.trades import trade_stats
+from vela.metrics.curve import CurveStats, curve_stats
+from vela.metrics.trades import TradeStats, trade_stats
+from vela.run import studies
 from vela.strategy.base import Strategy
 
 log = logging.getLogger(__name__)
+
+#: The shape of `summary.json`. 1 added schema, quality, null, envelope, breakeven.
+SCHEMA = 1
 
 TRADE_COLUMNS = (
     "position_id",
@@ -83,6 +87,9 @@ def write_run(
     strategy: Strategy,
     label: str | None = None,
     invocation: dict[str, Any] | None = None,
+    null: Result | None = None,
+    envelope: studies.Envelope | None = None,
+    breakeven: studies.Breakeven | None = None,
 ) -> Path:
     """Write one run under `directory`, returning the directory it created."""
     stamp = _stamp()
@@ -93,7 +100,16 @@ def write_run(
     _write_equity(result, out / "equity.csv")
     (out / "summary.json").write_text(
         json.dumps(
-            summary(result, market=market, engine=engine, strategy=strategy, invocation=invocation),
+            summary(
+                result,
+                market=market,
+                engine=engine,
+                strategy=strategy,
+                invocation=invocation,
+                null=null,
+                envelope=envelope,
+                breakeven=breakeven,
+            ),
             indent=2,
         )
         + "\n"
@@ -110,8 +126,15 @@ def summary(
     engine: BacktestEngine,
     strategy: Strategy,
     invocation: dict[str, Any] | None = None,
+    null: Result | None = None,
+    envelope: studies.Envelope | None = None,
+    breakeven: studies.Breakeven | None = None,
 ) -> dict[str, Any]:
     """The provenance record: what ran, over what, and what came out.
+
+    `null` (a gated run's `AlwaysOpen` twin), `envelope` and `breakeven` are
+    written when they ran and **absent** when they did not: an absent field
+    is "not computed", never zero.
 
     `invocation` is how the run was asked for -- the command line and every
     parsed argument, defaults included. The rest of the record describes the
@@ -120,18 +143,16 @@ def summary(
     that needs to know whether two runs differ in exactly one input compares
     these. Absent, not empty, when a caller built the run without a CLI.
     """
-    trades = trade_stats(result.trades)
-    curve = (
-        curve_stats(result.equity, initial=result.initial_cash, risk_free=engine.cash_rate)
-        if len(result.equity) > 1
-        else None
-    )
+    trades, curve = _outcome(result, engine.cash_rate)
     declines: dict[str, int] = {}
     for decline in result.declined:
         key = decline.reason.split(":")[0]
         declines[key] = declines.get(key, 0) + 1
 
     record: dict[str, Any] = {
+        # Bumped when a reader would misread the old shape. pictor refuses a
+        # schema it does not know rather than rendering a missing field as 0.
+        "schema": SCHEMA,
         "run_at": dt.datetime.now(dt.UTC).isoformat(),
         "git": _git(),
         "data": {
@@ -176,10 +197,45 @@ def summary(
             "declined": declines,
         },
     }
+    if result.quality is not None:
+        record["quality"] = {
+            **asdict(result.quality),
+            "unquoted_rate": result.quality.unquoted_rate,
+            "blackout": engine.blackout,
+            "blacked_out": declines.get("blackout", 0),
+        }
+    if null is not None:
+        null_trades, null_curve = _outcome(null, engine.cash_rate)
+        record["null"] = {
+            "trades": asdict(null_trades),
+            "curve": asdict(null_curve) if null_curve else None,
+        }
+    if envelope is not None:
+        record["envelope"] = {
+            "optimistic": asdict(envelope.optimistic),
+            "pessimistic": asdict(envelope.pessimistic),
+            "band": envelope.band,
+            "width": envelope.width,
+        }
+    if breakeven is not None:
+        record["breakeven"] = {
+            "points": [list(p) for p in breakeven.points],
+            "crossing": breakeven.crossing,
+        }
     if invocation is not None:
         record["invocation"] = invocation
     cleaned: dict[str, Any] = _clean(record)
     return cleaned
+
+
+def _outcome(result: Result, cash_rate: float) -> tuple[TradeStats, CurveStats | None]:
+    trades = trade_stats(result.trades)
+    curve = (
+        curve_stats(result.equity, initial=result.initial_cash, risk_free=cash_rate)
+        if len(result.equity) > 1
+        else None
+    )
+    return trades, curve
 
 
 def _version(version: DataVersion) -> dict[str, Any]:

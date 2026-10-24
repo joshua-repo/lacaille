@@ -409,3 +409,86 @@ def test_summary_says_which_corporate_action_check_the_data_passed(run) -> None:
         "reason": None,
         "splits": [],
     }
+
+
+# -- schema 1: quality, null, envelope, breakeven -----------------------------
+
+
+def test_schema_and_quality_are_always_written(run) -> None:
+    from vela.run.artifacts import SCHEMA
+
+    result, mv, engine, strategy = run
+    s = summary(result, market=mv, engine=engine, strategy=strategy)
+    assert s["schema"] == SCHEMA == 1
+    assert s["quality"]["sessions"] == result.quality.sessions
+    assert {"unquoted_rate", "blackout", "blacked_out"} <= set(s["quality"])
+    assert s["quality"]["blackout"] is None and s["quality"]["blacked_out"] == 0
+
+
+def test_studies_are_absent_unless_they_ran(run) -> None:
+    """An absent field is "not computed", never zero."""
+    result, mv, engine, strategy = run
+    s = summary(result, market=mv, engine=engine, strategy=strategy)
+    assert not {"null", "envelope", "breakeven"} & set(s)
+
+
+def test_studies_are_written_in_their_shapes(run) -> None:
+    from vela.run.studies import Bound, Breakeven, Envelope
+
+    result, mv, engine, strategy = run
+    s = summary(
+        result,
+        market=mv,
+        engine=engine,
+        strategy=strategy,
+        null=result,
+        envelope=Envelope(Bound(3, 100.0), Bound(3, 80.0)),
+        breakeven=Breakeven(((0.0, 10.0), (0.5, -10.0)), 0.25),
+    )
+    assert s["null"]["trades"] == s["results"]["trades"]
+    assert s["envelope"] == {
+        "optimistic": {"n": 3, "total_pnl": 100.0},
+        "pessimistic": {"n": 3, "total_pnl": 80.0},
+        "band": -20.0,
+        "width": 0.2,
+    }
+    assert s["breakeven"] == {"points": [[0.0, 10.0], [0.5, -10.0]], "crossing": 0.25}
+    json.dumps(s, allow_nan=False)
+
+
+def test_the_breakeven_crossing_is_interpolated() -> None:
+    from vela.run.studies import interpolate_zero
+
+    assert interpolate_zero([(0.0, 10.0), (0.5, -10.0)]) == 0.25
+    assert interpolate_zero([(0.0, -1.0), (0.5, -2.0)]) is None
+    assert interpolate_zero([(0.0, 3.0), (0.5, 1.0)]) is None
+
+
+def test_the_cli_writes_what_it_prints(tmp_path, capsys) -> None:
+    """On the cached window: a gated run with every study, written to disk."""
+    from tests.vela.conftest import cached_window
+    from vela.run.cli import main
+
+    symbol, start, end, max_dte = cached_window()
+    argv = [
+        symbol,
+        "--start",
+        start,
+        "--end",
+        end,
+        "--max-dte",
+        str(max_dte),
+        "--iv-rank",
+        "0.5",
+        "--envelope",
+        "--breakeven",
+        "--out",
+        str(tmp_path),
+    ]
+    assert main(argv) == 0
+    (path,) = tmp_path.rglob("summary.json")
+    s = json.loads(path.read_text())
+    assert s["schema"] == 1 and {"quality", "null", "envelope", "breakeven"} <= set(s)
+    printed = capsys.readouterr().out
+    assert f"n={s['null']['trades']['n']:<3}" in printed
+    assert f"${s['envelope']['optimistic']['total_pnl']:>10,.0f}" in printed
