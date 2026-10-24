@@ -1,4 +1,5 @@
 import { DATA } from "./data.js";
+import { goLive } from "./live.js";
 import { wireTabs } from "./nav.js";
 import { state } from "./state.js";
 import { buildData } from "./views/datasets.js";
@@ -10,7 +11,7 @@ import { buildResults } from "./views/results.js";
 
 const byId = id => document.getElementById(id);
 
-const generated = () => "generated " +
+const generated = () => DATA.served ? "live" : "snapshot of " +
   new Date(DATA.today + "T00:00:00").toLocaleDateString(undefined, {month: "long", day: "numeric", year: "numeric"});
 
 const SUBTITLES = {
@@ -20,9 +21,9 @@ const SUBTITLES = {
     pipeline: () => "reserved",
   },
   research: {
-    data: () => "fixed datasets · jobs, what is cached, and whether it is fit to run on",
+    data: () => "fixed datasets · what is cached, what last happened to it · " + generated(),
     parameters: () => "one combo config · any value given as a list is an axis",
-    results: () => "every cell of a run · in-sample beside out-of-sample",
+    results: () => (DATA.vela ? DATA.vela.runs.length : 0) + " runs · every one listed, the null beside a gated run · " + generated(),
   },
 };
 
@@ -52,8 +53,9 @@ wireTabs(byId("researchTabs"), "tab", {
   results: byId("resultsTab"),
 }, name => { state.researchTab = name; onShow(); });
 
-/* Everything is built once, up front: nothing on the page changes after first
-   paint, and no tab is expensive enough to defer. */
+/* Everything is built once, up front; no tab is expensive enough to defer.
+   Served live, the two tabs that read the store and the runs folder are
+   rebuilt whenever the server says something changed. */
 buildPortfolio();
 buildMetrics();
 buildPipeline();
@@ -61,3 +63,9 @@ buildData();
 buildParameters();
 buildResults();
 onShow();
+
+goLive(() => {
+  buildData();
+  buildResults();
+  onShow();
+});

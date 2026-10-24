@@ -34,6 +34,24 @@
   }
 })();
 const DATA = __PICTOR_DATA__;
+function goLive(rebuild) {
+  if (!DATA.served || typeof EventSource === "undefined") return;
+  const events = new EventSource("/api/events");
+  events.addEventListener("state", async () => {
+    const response = await fetch("/api/state", { cache: "no-store" });
+    if (!response.ok) return;
+    const fresh = await response.json();
+    for (const key of Object.keys(DATA)) delete DATA[key];
+    Object.assign(DATA, fresh);
+    rebuild();
+  });
+  events.addEventListener("reload", () => location.reload());
+}
+async function fetchRun(id) {
+  const response = await fetch("/api/run?name=" + encodeURIComponent(id), { cache: "no-store" });
+  if (!response.ok) throw new Error("no run " + id);
+  return response.json();
+}
 function wireTabs(bar, attr, panes, onShow2) {
   bar.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-" + attr + "]");
@@ -47,13 +65,193 @@ function wireTabs(bar, attr, panes, onShow2) {
 const state = {
   workspace: "analysis",
   analysisTab: "portfolio",
-  researchTab: "data"
+  researchTab: "data",
+  /* The run Results shows in detail, by id. Kept across live rebuilds. */
+  selectedRun: null
 };
 function el(tag, cls, text) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
   if (text !== void 0) node.textContent = text;
   return node;
+}
+const NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs = {}) {
+  const node = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  return node;
+}
+const day = (iso) => Date.parse(iso + "T00:00:00Z");
+const monthYear = (t) => new Date(t).toLocaleDateString(
+  void 0,
+  { month: "short", year: "numeric", timeZone: "UTC" }
+);
+function ticks(lo, hi, n = 4) {
+  if (lo === hi) {
+    lo -= 1;
+    hi += 1;
+  }
+  const raw = (hi - lo) / n;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+  const out = [];
+  for (let v = Math.floor(lo / step) * step; v < hi + step; v += step) {
+    out.push(+v.toFixed(10));
+    if (v >= hi) break;
+  }
+  return out;
+}
+function compactMoney(v) {
+  const a = Math.abs(v);
+  const body = a >= 1e6 ? (a / 1e6).toFixed(1) + "M" : a >= 1e3 ? (a / 1e3).toFixed(a >= 1e4 || a % 1e3 === 0 ? 0 : 1) + "K" : a.toFixed(0);
+  return v === 0 ? "0" : (v < 0 ? "−$" : "$") + body;
+}
+function lineChart(points, { label, format, width = 640, height = 230 }) {
+  const wrap = el("div", "chart");
+  const m = { top: 14, right: 70, bottom: 26, left: 56 };
+  const xs = points.map((p) => day(p[0]));
+  const ys = points.map((p) => p[1]);
+  const yt = ticks(Math.min(0, ...ys), Math.max(0, ...ys));
+  const [y0, y1] = [yt[0], yt[yt.length - 1]];
+  const span = xs[xs.length - 1] - xs[0] || 1;
+  const X = (t) => m.left + (t - xs[0]) / span * (width - m.left - m.right);
+  const Y = (v) => m.top + (y1 - v) / (y1 - y0) * (height - m.top - m.bottom);
+  const root = svg("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    class: "chart-svg",
+    role: "img",
+    tabindex: "0",
+    "aria-label": label
+  });
+  for (const v of yt) {
+    root.appendChild(svg("line", {
+      x1: m.left,
+      x2: width - m.right,
+      y1: Y(v),
+      y2: Y(v),
+      class: v === 0 ? "baseline" : "grid"
+    }));
+    const tick = svg("text", { x: m.left - 8, y: Y(v) + 4, "text-anchor": "end", class: "tick" });
+    tick.textContent = compactMoney(v);
+    root.appendChild(tick);
+  }
+  const xTicks = [[xs[0], "start"], [xs[0] + span / 2, "middle"], [xs[xs.length - 1], "end"]];
+  for (const [t, anchor] of xTicks) {
+    const tick = svg("text", { x: X(t), y: height - 6, "text-anchor": anchor, class: "tick" });
+    tick.textContent = monthYear(t);
+    root.appendChild(tick);
+  }
+  const path = points.map((p, i) => (i ? "L" : "M") + X(xs[i]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join("");
+  root.appendChild(svg("path", {
+    class: "area",
+    d: `M${X(xs[0])},${Y(0)}` + path.replace(/^M/, "L") + `L${X(xs[xs.length - 1])},${Y(0)}Z`
+  }));
+  root.appendChild(svg("path", { class: "line", d: path }));
+  const last = points.length - 1;
+  root.appendChild(svg("circle", { class: "dot", r: 4, cx: X(xs[last]), cy: Y(ys[last]) }));
+  const end = svg("text", { class: "end-label", x: X(xs[last]) + 9, y: Y(ys[last]) + 4 });
+  end.textContent = format(ys[last]);
+  root.appendChild(end);
+  const cross = svg("line", { class: "crosshair", y1: m.top, y2: height - m.bottom, visibility: "hidden" });
+  const marker = svg("circle", { class: "dot", r: 4, visibility: "hidden" });
+  root.appendChild(cross);
+  root.appendChild(marker);
+  const hit = svg("rect", { x: m.left, y: 0, width: width - m.left - m.right, height, fill: "transparent" });
+  root.appendChild(hit);
+  wrap.appendChild(root);
+  const tip = el("div", "chart-tip");
+  tip.hidden = true;
+  const value = el("strong");
+  const date = el("span");
+  tip.appendChild(value);
+  tip.appendChild(date);
+  wrap.appendChild(tip);
+  let at = last;
+  function show(i) {
+    at = Math.max(0, Math.min(last, i));
+    const x = X(xs[at]);
+    cross.setAttribute("x1", x);
+    cross.setAttribute("x2", x);
+    marker.setAttribute("cx", x);
+    marker.setAttribute("cy", Y(ys[at]));
+    cross.setAttribute("visibility", "visible");
+    marker.setAttribute("visibility", "visible");
+    value.textContent = format(ys[at]);
+    date.textContent = points[at][0];
+    tip.hidden = false;
+    const scale = root.getBoundingClientRect().width / width;
+    const left = x * scale;
+    tip.style.left = Math.min(left + 12, root.getBoundingClientRect().width - tip.offsetWidth) + "px";
+  }
+  function hide() {
+    cross.setAttribute("visibility", "hidden");
+    marker.setAttribute("visibility", "hidden");
+    tip.hidden = true;
+  }
+  root.addEventListener("pointermove", (event) => {
+    const box = root.getBoundingClientRect();
+    const t = xs[0] + ((event.clientX - box.left) * width / box.width - m.left) / (width - m.left - m.right) * span;
+    let best = 0;
+    for (let i = 1; i < xs.length; i++) if (Math.abs(xs[i] - t) < Math.abs(xs[best] - t)) best = i;
+    show(best);
+  });
+  root.addEventListener("pointerleave", hide);
+  root.addEventListener("focus", () => show(at));
+  root.addEventListener("blur", hide);
+  root.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowLeft") show(at - 1);
+    else if (event.key === "ArrowRight") show(at + 1);
+    else return;
+    event.preventDefault();
+  });
+  return wrap;
+}
+let hatched = false;
+function ensureHatch() {
+  if (hatched) return;
+  hatched = true;
+  const defs = svg("svg", { width: 0, height: 0, "aria-hidden": "true" });
+  defs.style.position = "absolute";
+  const pattern = svg("pattern", {
+    id: "pictor-hatch",
+    width: 5,
+    height: 5,
+    patternUnits: "userSpaceOnUse",
+    patternTransform: "rotate(45)"
+  });
+  const stroke = svg("rect", { width: 2, height: 5 });
+  stroke.style.fill = "var(--cat-orange)";
+  pattern.appendChild(stroke);
+  const holder = svg("defs");
+  holder.appendChild(pattern);
+  defs.appendChild(holder);
+  document.body.appendChild(defs);
+}
+function band({ held, denied }, domain, label) {
+  ensureHatch();
+  const width = 400, height = 14;
+  const lo = day(domain[0]), hi = day(domain[1]) + 864e5;
+  const span = hi - lo;
+  const X = (t) => (t - lo) / span * width;
+  const root = svg("svg", {
+    class: "band",
+    viewBox: `0 0 ${width} ${height}`,
+    preserveAspectRatio: "none",
+    role: "img",
+    "aria-label": label
+  });
+  root.appendChild(svg("rect", { class: "track", x: 0, y: 6, width, height: 2 }));
+  const spans = [...held.map((s) => ["held", s]), ...denied.map((s) => ["denied", s])];
+  for (const [kind, [a, b]] of spans) {
+    const x = X(day(a)), w = Math.max(X(day(b) + 864e5) - x, 1.5);
+    const rect = svg("rect", { class: kind, x, y: 0, width: w, height });
+    if (kind === "denied") rect.setAttribute("fill", "url(#pictor-hatch)");
+    const title = svg("title");
+    title.textContent = `${kind} ${a} → ${b}`;
+    rect.appendChild(title);
+    root.appendChild(rect);
+  }
+  return root;
 }
 function panel({ title, meta, tag, cls }) {
   const root = el("section", "panel" + (cls ? " " + cls : ""));
@@ -81,6 +279,17 @@ function emptyPanel({ title, meta, tag, cls, text, height }) {
 function regionTitle(text) {
   return el("h2", "region-title", text);
 }
+const DASH = "—";
+const absent = (v) => v === null || v === void 0 || typeof v === "number" && !isFinite(v);
+const money = (v) => absent(v) ? DASH : (v < 0 ? "−$" : "$") + Math.abs(v).toLocaleString(void 0, { maximumFractionDigits: 0 });
+const signedPct = (v) => absent(v) ? DASH : (v < 0 ? "−" : "+") + Math.abs(v * 100).toFixed(2) + "%";
+const pct = (v, digits = 1) => absent(v) ? DASH : (v * 100).toFixed(digits) + "%";
+const fixed = (v, digits = 2) => absent(v) ? DASH : v.toFixed(digits);
+const count = (v) => absent(v) ? DASH : v.toLocaleString();
+const when = (iso) => !iso ? DASH : new Date(iso).toLocaleString(
+  void 0,
+  { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
+);
 const JOBS = [
   {
     name: "plan",
@@ -126,8 +335,126 @@ function jobNode(job) {
   node.appendChild(el("div", "dag-state", job.pending ? "not built in vela yet" : "not wired"));
   return node;
 }
+function row(cells) {
+  const tr = el("tr");
+  for (const [text, cls] of cells) {
+    const td = el("td", cls || null);
+    if (text instanceof Node) td.appendChild(text);
+    else td.textContent = text;
+    tr.appendChild(td);
+  }
+  return tr;
+}
+function headRow(names) {
+  const tr = el("tr");
+  for (const [name, cls] of names) tr.appendChild(el("th", cls || null, name));
+  const thead = el("thead");
+  thead.appendChild(tr);
+  return thead;
+}
+function cachePanel() {
+  const antlia = DATA.antlia || { holdings: [] };
+  const holdings = antlia.holdings || [];
+  const { root, body } = panel({
+    title: "Cache",
+    meta: (antlia.store || "the antlia store") + " · from the ledger: what each request settled",
+    tag: holdings.length ? holdings.length + " held" : null
+  });
+  body.classList.add("flush");
+  if (antlia.error) {
+    body.appendChild(emptyBody("The store could not be read: " + antlia.error, 160));
+    return root;
+  }
+  if (!holdings.length) {
+    body.appendChild(emptyBody("Nothing held yet. antlia history fill warms the store; each table and symbol then gets a row here.", 160));
+    return root;
+  }
+  const legend = el("div", "legend");
+  for (const [cls, text] of [["held", "held (ok or settled empty)"], ["denied", "denied by the vendor"]]) {
+    const item = el("span");
+    item.appendChild(el("span", "key " + cls));
+    item.appendChild(document.createTextNode(text));
+    legend.appendChild(item);
+  }
+  body.appendChild(legend);
+  const table = el("table", "data");
+  table.appendChild(headRow([
+    ["Symbol"],
+    ["Source"],
+    ["Held"],
+    ["Rows", "num"],
+    ["Requests", "num"],
+    ["Last write", "num"]
+  ]));
+  const tbody = el("tbody");
+  const tables = [...new Set(holdings.map((h) => h.table))];
+  for (const name of tables) {
+    const group = holdings.filter((h) => h.table === name);
+    const ends = group.flatMap((h) => [...h.held, ...h.denied]).flat().sort();
+    const domain = [ends[0], ends[ends.length - 1]];
+    const title = el("tr", "group-row");
+    const cell = el("td");
+    cell.colSpan = 6;
+    cell.appendChild(el("span", "sym", name));
+    cell.appendChild(el("span", "muted", `  ${group.length} symbols · ${domain[0]} → ${domain[1]}`));
+    title.appendChild(cell);
+    tbody.appendChild(title);
+    for (const h of group) {
+      const spans = h.held.map(([a, b]) => a + " → " + b).join(", ") || "none";
+      tbody.appendChild(row([
+        [h.symbol, "sym"],
+        [h.source, "muted"],
+        [band(h, domain, `${h.symbol} ${h.table}: held ${spans}`), "band-cell"],
+        [count(h.rows), "num"],
+        [count(h.requests), "num"],
+        [when(h.last_write), "num muted"]
+      ]));
+    }
+  }
+  table.appendChild(tbody);
+  body.appendChild(table);
+  return root;
+}
+function recentPanel() {
+  const antlia = DATA.antlia || {};
+  const fills = antlia.fills || [];
+  const recordings = antlia.recordings || [];
+  const { root, body } = panel({
+    title: "Recent",
+    meta: "fills from the event log (30 days) · the recorder's last attempts"
+  });
+  body.classList.add("flush");
+  if (!fills.length && !recordings.length) {
+    body.appendChild(emptyBody("No fill or recording in the last 30 days.", 160));
+    return root;
+  }
+  const table = el("table", "data");
+  table.appendChild(headRow([["When"], ["What"], ["Result"], ["Rows", "num"]]));
+  const tbody = el("tbody");
+  for (const f of fills) {
+    tbody.appendChild(row([
+      [when(f.ts), "muted"],
+      [`fill ${f.symbol} ${f.table}`],
+      [f.ok ? `${count(f.calls)} requests` : "failed: " + (f.error || f.msg), f.ok ? null : "critical"],
+      [f.ok ? count(f.rows) : DASH, "num"]
+    ]));
+  }
+  for (const r of recordings) {
+    const last = r.last || {};
+    tbody.appendChild(row([
+      [when(last.scheduled_at), "muted"],
+      [`record ${r.symbol} ${r.table}`],
+      [last.status || DASH, last.status === "failed" ? "critical" : null],
+      [count(last.rows), "num"]
+    ]));
+  }
+  table.appendChild(tbody);
+  body.appendChild(table);
+  return root;
+}
 function buildData() {
   const root = document.getElementById("dataTab");
+  root.replaceChildren();
   root.appendChild(regionTitle("Jobs"));
   const dag = el("div", "dag");
   for (const job of JOBS) dag.appendChild(jobNode(job));
@@ -138,14 +465,9 @@ function buildData() {
     "Shown in dependency order, left to right. Nothing is triggered from this page yet; the commands are the ones each project already ships or has planned."
   ));
   root.appendChild(regionTitle("Datasets"));
+  root.appendChild(cachePanel());
   const grid = el("div", "panel-grid wide");
-  grid.appendChild(emptyPanel({
-    title: "Cache",
-    meta: "what the store holds: symbol, table, date range, last ingest",
-    tag: "needs a store read",
-    text: "One row per symbol and table, with the dates held drawn as a band and the gaps left open.",
-    height: 260
-  }));
+  grid.appendChild(recentPanel());
   grid.appendChild(emptyPanel({
     title: "Quality",
     meta: "per window: held, missing, denied, sessions without a chain, divergent sessions",
@@ -199,7 +521,6 @@ function buildMetrics() {
   for (const pane of PANES) grid.appendChild(emptyPanel({ ...pane, height: 220 }));
   root.appendChild(grid);
 }
-const DASH = "—";
 const GROUPS = [
   { title: "Data", meta: "the window every cell runs on, loaded once", fields: [
     ["symbol", "the underlying"],
@@ -228,11 +549,11 @@ const GROUPS = [
 ];
 function fieldRows(body, fields) {
   for (const [name, what] of fields) {
-    const row = el("div", "kv");
-    row.appendChild(el("code", "kv-key", name));
-    row.appendChild(el("span", "kv-what", what));
-    row.appendChild(el("span", "kv-val", DASH));
-    body.appendChild(row);
+    const row2 = el("div", "kv");
+    row2.appendChild(el("code", "kv-key", name));
+    row2.appendChild(el("span", "kv-what", what));
+    row2.appendChild(el("span", "kv-val", DASH));
+    body.appendChild(row2);
   }
 }
 function buildParameters() {
@@ -330,75 +651,166 @@ function buildPortfolio() {
   ));
   root.appendChild(card);
 }
-const HALVES = ["In-sample", "Out-of-sample"];
-const FIGURES = ["Trades", "t-stat", "Total P&L", "Sharpe"];
-function cellsTable() {
+const COLUMNS = [
+  ["When"],
+  ["Symbol"],
+  ["Strategy"],
+  ["Trades", "num"],
+  ["Net", "num"],
+  ["t", "num"],
+  ["Excess", "num"],
+  ["Sharpe", "num"],
+  ["Null net", "num"]
+];
+function runsTable(runs, onPick) {
   const table = el("table", "data");
   const thead = el("thead");
-  const groups = el("tr");
-  for (const h of ["", ""]) groups.appendChild(el("th", null, h));
-  for (const half of HALVES) {
-    const th = el("th", "group", half);
-    th.colSpan = FIGURES.length;
-    groups.appendChild(th);
-  }
-  groups.appendChild(el("th", null, ""));
-  thead.appendChild(groups);
-  const cols = el("tr");
-  cols.appendChild(el("th", null, "Cell"));
-  cols.appendChild(el("th", null, "Parameters"));
-  for (let i = 0; i < HALVES.length; i++) {
-    for (const f of FIGURES) cols.appendChild(el("th", "num", f));
-  }
-  cols.appendChild(el("th", "num", "Null"));
-  thead.appendChild(cols);
+  const tr = el("tr");
+  for (const [name, cls] of COLUMNS) tr.appendChild(el("th", cls || null, name));
+  thead.appendChild(tr);
   table.appendChild(thead);
+  const tbody = el("tbody");
+  for (const run of runs) {
+    const row2 = el("tr", "selectable" + (run.id === state.selectedRun ? " selected" : ""));
+    row2.tabIndex = 0;
+    const cells = [
+      [when(run.run_at), "muted"],
+      [run.symbol || DASH, "sym"],
+      [run.label ? `${run.strategy} · ${run.label}` : run.strategy || DASH],
+      [count(run.trades), "num"],
+      [money(run.net), "num"],
+      [fixed(run.t_stat), "num"],
+      [signedPct(run.excess), "num"],
+      [fixed(run.sharpe), "num"],
+      [money(run.null_net), "num muted"]
+    ];
+    for (const [text, cls] of cells) row2.appendChild(el("td", cls, text));
+    row2.addEventListener("click", () => onPick(run.id));
+    row2.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        onPick(run.id);
+      }
+    });
+    tbody.appendChild(row2);
+  }
+  table.appendChild(tbody);
   return table;
+}
+function kvTable(rows) {
+  const table = el("table", "data");
+  const tbody = el("tbody");
+  for (const [label, value] of rows) {
+    const tr = el("tr");
+    tr.appendChild(el("td", null, label));
+    tr.appendChild(el("td", "num", value));
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  return table;
+}
+function studies(summary) {
+  const node = el("div", "studies");
+  const q = summary.quality;
+  if (q) {
+    node.appendChild(el("h3", null, "Data quality"));
+    node.appendChild(kvTable([
+      ["Sessions", count(q.sessions)],
+      ["Without a chain", count(q.sessions_without_chain)],
+      ["Leg-days marked at intrinsic", `${count(q.unquoted_leg_days)} of ${count(q.marked_leg_days)} (${pct(q.unquoted_rate)})`],
+      ["Sessions where the quote disagrees with the close", count(q.divergent_sessions)],
+      ["Decisions on one", count(q.decisions_on_divergent_sessions)],
+      ["Blackout", q.blackout === null || q.blackout === void 0 ? "off" : `${pct(q.blackout, 0)} · ${count(q.blacked_out)} orders`]
+    ]));
+  }
+  const e = summary.envelope;
+  if (e) {
+    node.appendChild(el("h3", null, "Envelope · a bound each, never a ranking"));
+    node.appendChild(kvTable([
+      ["Close-only, optimistic", `${money(e.optimistic.total_pnl)} · n=${e.optimistic.n}`],
+      ["Intraday, pessimistic", `${money(e.pessimistic.total_pnl)} · n=${e.pessimistic.n}`],
+      ["Band", `${money(Math.abs(e.band))} · ${pct(e.width, 0)} of close-only`]
+    ]));
+  }
+  const b = summary.breakeven;
+  if (b) {
+    node.appendChild(el("h3", null, "Break-even haircut · half-spreads crossed per leg"));
+    node.appendChild(kvTable([
+      ...b.points.map(([h, v]) => [h.toFixed(2), money(v)]),
+      ["Crosses zero at", b.crossing === null ? b.points[0][1] <= 0 ? "never positive" : "positive throughout" : b.crossing.toFixed(2)]
+    ]));
+  }
+  if (!q && !e && !b) node.appendChild(emptyBody("This run predates schema 1: vela wrote no studies for it.", 120));
+  return node;
+}
+function detailPanes(run) {
+  const curve = panel({
+    title: "Trading P&L",
+    meta: run ? `${run.symbol} · equity less cash interest less starting cash` : "the selected run's curve",
+    cls: "stack"
+  });
+  const facts = panel({ title: "Studies", meta: "what the run noticed, and the runs beside it" });
+  facts.body.classList.add("flush");
+  if (!run) {
+    curve.body.appendChild(emptyBody("Pick a run above.", 230));
+    facts.body.appendChild(emptyBody("Pick a run above.", 230));
+  } else if (!DATA.served) {
+    const text = "This page is a snapshot. Open it with pictor serve to see a run's curve and studies.";
+    curve.body.appendChild(emptyBody(text, 230));
+    facts.body.appendChild(emptyBody(text, 230));
+  } else {
+    curve.body.appendChild(emptyBody("Loading…", 230));
+    fetchRun(run.id).then((detail) => {
+      if (state.selectedRun !== run.id) return;
+      curve.body.replaceChildren(detail.pnl.length ? lineChart(detail.pnl, { label: `Trading P&L of ${run.symbol}, ${detail.pnl[0][0]} to ${detail.pnl[detail.pnl.length - 1][0]}`, format: money }) : emptyBody("No curve: " + (detail.pnl_error || "equity.csv is empty"), 230));
+      facts.body.replaceChildren(studies(detail.summary));
+    }).catch((err) => {
+      curve.body.replaceChildren(emptyBody(String(err), 230));
+    });
+  }
+  return [curve.root, facts.root];
 }
 function buildResults() {
   const root = document.getElementById("resultsTab");
-  const { root: cells, body } = panel({
-    title: "Cells",
-    meta: "every configuration of the selected run, none hidden",
-    tag: "needs vela runs",
+  root.replaceChildren();
+  const vela = DATA.vela || { runs: [] };
+  const runs = vela.runs || [];
+  if (!runs.some((r) => r.id === state.selectedRun)) state.selectedRun = runs.length ? runs[0].id : null;
+  const { root: list, body } = panel({
+    title: "Runs",
+    meta: (vela.root || "vela's runs folder") + " · every run, newest first, the null beside a gated one",
+    tag: runs.length ? runs.length + (runs.length === 1 ? " run" : " runs") : null,
     cls: "stack"
   });
   body.classList.add("flush");
-  body.appendChild(cellsTable());
-  body.appendChild(emptyBody("No run to show. A run is a folder vela writes; this table gets one row per cell in it.", 120));
-  root.appendChild(cells);
-  const grid = el("div", "panel-grid");
-  const panes = [
-    {
-      title: "Equity",
-      meta: "the selected cell's curve, with the in-sample boundary marked",
-      tag: "needs vela runs",
-      text: "Equity over the window, the null's curve behind it."
-    },
-    {
-      title: "Parameter map",
-      meta: "one figure across two axes of the grid",
-      tag: "needs vela runs",
-      text: "A heatmap of the grid, so the shape of the result is visible rather than one cell."
-    },
-    {
-      title: "Trades",
-      meta: "the selected cell's trades, entry to exit",
-      tag: "needs vela runs",
-      text: "One mark per trade, by date and return on risk."
-    },
-    {
-      title: "Volatility surface",
-      meta: "strike by expiry by IV, per session",
-      tag: "needs a vela IV grid",
-      text: "Stays empty until vela writes an IV grid per session."
-    }
-  ];
-  for (const pane of panes) grid.appendChild(emptyPanel({ ...pane, height: 240 }));
+  if (vela.error) body.appendChild(emptyBody("The runs folder could not be read: " + vela.error, 120));
+  else if (!runs.length) body.appendChild(emptyBody("No run yet. Each vela run writes a folder here; this table gets one row per run.", 120));
+  else body.appendChild(runsTable(runs, (id) => {
+    state.selectedRun = id;
+    buildResults();
+  }));
+  if (vela.skipped) body.appendChild(el("div", "note pad", `${vela.skipped} older runs skipped: they predate recorded invocations.`));
+  root.appendChild(list);
+  const grid = el("div", "panel-grid wide");
+  for (const pane of detailPanes(runs.find((r) => r.id === state.selectedRun))) grid.appendChild(pane);
+  grid.appendChild(emptyPanel({
+    title: "Parameter map",
+    meta: "one figure across two axes of a combo's grid",
+    tag: "needs vela combo",
+    text: "A heatmap of the grid, so the shape of the result is visible rather than one cell.",
+    height: 200
+  }));
+  grid.appendChild(emptyPanel({
+    title: "Volatility surface",
+    meta: "strike by expiry by IV, per session",
+    tag: "needs a vela IV grid",
+    text: "Stays empty until vela writes an IV grid per session.",
+    height: 200
+  }));
   root.appendChild(grid);
 }
 const byId = (id) => document.getElementById(id);
-const generated = () => "generated " + (/* @__PURE__ */ new Date(DATA.today + "T00:00:00")).toLocaleDateString(void 0, { month: "long", day: "numeric", year: "numeric" });
+const generated = () => DATA.served ? "live" : "snapshot of " + (/* @__PURE__ */ new Date(DATA.today + "T00:00:00")).toLocaleDateString(void 0, { month: "long", day: "numeric", year: "numeric" });
 const SUBTITLES = {
   analysis: {
     portfolio: () => watched().length + " watched · " + generated(),
@@ -406,9 +818,9 @@ const SUBTITLES = {
     pipeline: () => "reserved"
   },
   research: {
-    data: () => "fixed datasets · jobs, what is cached, and whether it is fit to run on",
+    data: () => "fixed datasets · what is cached, what last happened to it · " + generated(),
     parameters: () => "one combo config · any value given as a list is an axis",
-    results: () => "every cell of a run · in-sample beside out-of-sample"
+    results: () => (DATA.vela ? DATA.vela.runs.length : 0) + " runs · every one listed, the null beside a gated run · " + generated()
   }
 };
 const currentTab = () => state.workspace === "analysis" ? state.analysisTab : state.researchTab;
@@ -442,7 +854,12 @@ buildPipeline();
 buildData();
 buildParameters();
 buildResults();
-onShow();</script>
+onShow();
+goLive(() => {
+  buildData();
+  buildResults();
+  onShow();
+});</script>
   <style rel="stylesheet" crossorigin>:root {
     color-scheme: light;
     /* Cool, not warm. The old ground was a cream/copper scheme lifted from the
@@ -477,6 +894,9 @@ onShow();</script>
     --warning:        #fab219;
     --cat-orange:     #eb6834;
     --cat-yellow:     #eda100;
+    /* The single-series data hue (held data, a P&L line). Not --accent, which is
+       chrome: validated as a pair with --cat-orange, light and dark. */
+    --cat-blue:       #1f6feb;
     --accent:         #1f6feb;
     --accent-wash:    rgba(31, 111, 235, 0.11);
     --copper:         #0aa2b8;
@@ -523,6 +943,7 @@ onShow();</script>
       --warning:        #fab219;
       --cat-orange:     #d95926;
       --cat-yellow:     #c98500;
+      --cat-blue:       #4493f8;
       --accent:         #58a6ff;
       --accent-wash:    rgba(88, 166, 255, 0.18);
       --copper:         #2fd4e8;
@@ -907,7 +1328,69 @@ onShow();</script>
   }
   .note.pad { margin: 0; padding: 10px 18px 12px; border-top: 1px solid var(--gridline); }
 
-  .hidden { display: none !important; }</style>
+  .hidden { display: none !important; }
+
+  /* -- charts ----------------------------------------------------------------
+     Thin marks, recessive grid, text in text tokens (never the series hue).
+     Flat ends, not the 4px rounding the dataviz spec suggests: this design
+     has no rounded corners anywhere, by the user's preference. */
+  .chart { position: relative; }
+  .chart-svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .chart-svg:focus { outline: 1px solid var(--accent); outline-offset: 4px; }
+  .chart-svg .grid { stroke: var(--gridline); stroke-width: 1; }
+  .chart-svg .baseline { stroke: var(--baseline); stroke-width: 1; }
+  .chart-svg .tick { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chart-svg .area { fill: var(--cat-blue); fill-opacity: 0.1; }
+  .chart-svg .line {
+    fill: none; stroke: var(--cat-blue); stroke-width: 2;
+    stroke-linejoin: round; stroke-linecap: round;
+  }
+  .chart-svg .dot { fill: var(--cat-blue); stroke: var(--surface-solid); stroke-width: 2; }
+  .chart-svg .end-label { fill: var(--text-primary); font-size: 12px; font-weight: 600; }
+  .chart-svg .crosshair { stroke: var(--text-muted); stroke-width: 1; }
+  .chart-tip {
+    position: absolute; top: 0; pointer-events: none; white-space: nowrap;
+    padding: 6px 9px; font-size: 12px; color: var(--text-secondary);
+    background: var(--surface-solid); border: 1px solid var(--border);
+    box-shadow: 0 6px 18px var(--shade);
+  }
+  .chart-tip strong {
+    display: block; color: var(--text-primary); font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .band { display: block; width: 100%; height: 14px; }
+  .band .track { fill: var(--gridline); }
+  .band .held { fill: var(--cat-blue); }
+  .band .held:hover, .band .denied:hover { opacity: 0.8; }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 10px 18px;
+    font-size: 12px; color: var(--text-secondary); border-bottom: 1px solid var(--gridline);
+  }
+  .legend .key { display: inline-block; width: 14px; height: 10px; margin-right: 6px; vertical-align: -1px; }
+  .legend .key.held { background: var(--cat-blue); }
+  .legend .key.denied {
+    background: repeating-linear-gradient(45deg, var(--cat-orange) 0 2px, transparent 2px 5px);
+    box-shadow: inset 0 0 0 1px var(--cat-orange);
+  }
+  table.data td.band-cell { width: 42%; min-width: 200px; }
+  table.data tr.group-row td {
+    padding-top: 14px; font-size: 12px; background: transparent;
+    border-bottom: 1px solid var(--border);
+  }
+  table.data tr.group-row .muted { color: var(--text-muted); }
+  table.data tr.selectable { cursor: pointer; }
+  table.data tr.selectable:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
+  table.data tr.selected td { background: var(--accent-wash); }
+  .studies { padding: 4px 0; }
+  .studies h3 {
+    margin: 12px 18px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--text-muted);
+  }
+  .live-dot {
+    display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
+    background: var(--good); vertical-align: 1px;
+  }</style>
 </head>
 <body>
 <div class="page">
