@@ -277,3 +277,12 @@ def test_a_fill_is_logged_with_its_numbers(fake, tmp_path, caplog):
     (record,) = [r for r in caplog.records if getattr(r, "kind", None) == "history.fill"]
     assert record.data["symbol"] == "AAPL" and record.data["table"] == "equity_eod"
     assert (record.data["calls"], record.data["rows"]) == (report.calls, report.rows)
+
+
+def test_holdings_say_what_a_fill_left(fake, tmp_path):
+    history.fill("equity_eod", "AAPL", "2026-01-05", "2026-01-09", store=tmp_path)
+    fake.calls.clear()
+    (held,) = history.holdings(store=tmp_path)
+    assert (held.source, held.table, held.symbol) == ("fake", "equity_eod", "AAPL")
+    assert held.rows > 0 and held.held and held.last_write is not None
+    assert fake.calls == []  # metadata only: no session, no fetch

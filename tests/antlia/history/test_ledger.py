@@ -72,3 +72,37 @@ def test_symbols_and_rows_are_reported_per_table(tmp_path):
 def test_recording_nothing_writes_nothing(tmp_path):
     assert ledger.record(tmp_path, []) == 0
     assert not (tmp_path / "ledger").exists()
+
+
+def test_holdings_merge_what_settled_and_keep_refusals_apart(tmp_path):
+    def entry(start, end, status, rows=0, symbol="AAPL"):
+        return ledger.Entry(
+            source="thetadata",
+            table="equity_eod",
+            symbol=symbol,
+            scope="",
+            window=Window(dt.date.fromisoformat(start), dt.date.fromisoformat(end)),
+            rows=rows,
+            status=status,
+        )
+
+    stamp = dt.datetime(2026, 10, 24, 12, tzinfo=dt.UTC)
+    ledger.record(
+        tmp_path,
+        [
+            entry("2026-01-05", "2026-01-09", ledger.OK, 5),
+            entry("2026-01-10", "2026-01-12", ledger.EMPTY),
+            entry("2023-01-02", "2023-06-30", ledger.DENIED),
+            entry("2026-01-05", "2026-01-09", ledger.OK, 5, symbol="SPY"),
+        ],
+        at=stamp,
+    )
+    aapl, spy = ledger.holdings(tmp_path)
+    assert (aapl.symbol, spy.symbol) == ("AAPL", "SPY")
+    assert aapl.held == (Window(dt.date(2026, 1, 5), dt.date(2026, 1, 12)),)
+    assert aapl.denied == (Window(dt.date(2023, 1, 2), dt.date(2023, 6, 30)),)
+    assert (aapl.rows, aapl.requests, aapl.last_write) == (5, 3, stamp)
+
+
+def test_an_empty_store_holds_nothing(tmp_path):
+    assert ledger.holdings(tmp_path) == []

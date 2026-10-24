@@ -114,6 +114,36 @@ def post(
 
 
 @app.command()
+def serve(
+    port: Annotated[int, typer.Option(help="Port on 127.0.0.1 (0 picks a free one).")] = 8740,
+    open_browser: Annotated[bool, typer.Option("--open", help="Open the page in a browser.")] = False,
+    watchlist: Annotated[Path | None, typer.Option("--watchlist", help="Watchlist TOML for Analysis > Portfolio (default: $PICTOR_WATCHLIST, else ~/.pictor/watchlist.toml).")] = None,
+) -> None:
+    """Serve the dashboard live: it updates itself when a run, a fill or a recording lands. Ctrl+C stops it."""
+    from pictor.charts.calendar import watchlist_data
+    from pictor.serve import serve as run_server
+
+    try:
+        watch = load_watchlist(watchlist)
+    except ValueError as exc:
+        typer.echo(f"error: watchlist unreadable -- {exc}", err=True)
+        raise typer.Exit(1) from None
+
+    def ready(url: str) -> None:
+        typer.echo(f"pictor serving {url}  (Ctrl+C stops it)")
+        if open_browser:
+            _open_url(url)
+
+    try:
+        run_server(port=port, watchlist=watchlist_data(watch), on_ready=ready)
+    except OSError as exc:
+        typer.echo(f"error: cannot listen on 127.0.0.1:{port} -- {exc}", err=True)
+        raise typer.Exit(1) from None
+    except KeyboardInterrupt:
+        typer.echo("stopped")
+
+
+@app.command()
 def status(
     since: Annotated[str, typer.Option(help="How far back: 90m, 24h, 7d.")] = "24h",
     as_json: Annotated[

@@ -32,6 +32,9 @@
     --warning:        #fab219;
     --cat-orange:     #eb6834;
     --cat-yellow:     #eda100;
+    /* The single-series data hue (held data, a P&L line). Not --accent, which is
+       chrome: validated as a pair with --cat-orange, light and dark. */
+    --cat-blue:       #1f6feb;
     --accent:         #1f6feb;
     --accent-wash:    rgba(31, 111, 235, 0.11);
     --copper:         #0aa2b8;
@@ -78,6 +81,7 @@
       --warning:        #fab219;
       --cat-orange:     #d95926;
       --cat-yellow:     #c98500;
+      --cat-blue:       #4493f8;
       --accent:         #58a6ff;
       --accent-wash:    rgba(88, 166, 255, 0.18);
       --copper:         #2fd4e8;
@@ -463,3 +467,66 @@
   .note.pad { margin: 0; padding: 10px 18px 12px; border-top: 1px solid var(--gridline); }
 
   .hidden { display: none !important; }
+
+  /* -- charts ----------------------------------------------------------------
+     Thin marks, recessive grid, text in text tokens (never the series hue).
+     Flat ends, not the 4px rounding the dataviz spec suggests: this design
+     has no rounded corners anywhere, by the user's preference. */
+  .chart { position: relative; }
+  .chart-svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .chart-svg:focus { outline: 1px solid var(--accent); outline-offset: 4px; }
+  .chart-svg .grid { stroke: var(--gridline); stroke-width: 1; }
+  .chart-svg .baseline { stroke: var(--baseline); stroke-width: 1; }
+  .chart-svg .tick { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chart-svg .area { fill: var(--cat-blue); fill-opacity: 0.1; }
+  .chart-svg .line {
+    fill: none; stroke: var(--cat-blue); stroke-width: 2;
+    stroke-linejoin: round; stroke-linecap: round;
+  }
+  .chart-svg .dot { fill: var(--cat-blue); stroke: var(--surface-solid); stroke-width: 2; }
+  .chart-svg .end-label { fill: var(--text-primary); font-size: 12px; font-weight: 600; }
+  .chart-svg .crosshair { stroke: var(--text-muted); stroke-width: 1; }
+  .chart-tip {
+    position: absolute; top: 0; pointer-events: none; white-space: nowrap;
+    padding: 6px 9px; font-size: 12px; color: var(--text-secondary);
+    background: var(--surface-solid); border: 1px solid var(--border);
+    box-shadow: 0 6px 18px var(--shade);
+  }
+  .chart-tip strong {
+    display: block; color: var(--text-primary); font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .band { display: block; width: 100%; height: 14px; }
+  .band .track { fill: var(--gridline); }
+  .band .held { fill: var(--cat-blue); }
+  .band .held:hover, .band .denied:hover { opacity: 0.8; }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 10px 18px;
+    font-size: 12px; color: var(--text-secondary); border-bottom: 1px solid var(--gridline);
+  }
+  .legend .key { display: inline-block; width: 14px; height: 10px; margin-right: 6px; vertical-align: -1px; }
+  .legend .key.held { background: var(--cat-blue); }
+  .legend .key.denied {
+    background: repeating-linear-gradient(45deg, var(--cat-orange) 0 2px, transparent 2px 5px);
+    box-shadow: inset 0 0 0 1px var(--cat-orange);
+  }
+  table.data td.band-cell { width: 42%; min-width: 200px; }
+  table.data tr.group-row td {
+    padding-top: 14px; font-size: 12px; background: transparent;
+    border-bottom: 1px solid var(--border);
+  }
+  table.data tr.group-row .muted { color: var(--text-muted); }
+  table.data tr.selectable { cursor: pointer; }
+  table.data tr.selectable:focus { outline: 1px solid var(--accent); outline-offset: -1px; }
+  table.data tr.selected td { background: var(--accent-wash); }
+  .studies { padding: 4px 0; }
+  .studies h3 {
+    margin: 12px 18px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--text-muted);
+  }
+  .live-dot {
+    display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
+    background: var(--good); vertical-align: 1px;
+  }
+
