@@ -64,6 +64,7 @@ class ThetaDataProvider(Provider):
         extra="thetadata",
         package="thetadata",
         identity=("api_key", "email", "mdds_host"),
+        one_session=True,
         # Tier-dependent, so no default: set rate_limit for your plan rather
         # than discovering the ceiling as intermittent failures.
         rate=None,

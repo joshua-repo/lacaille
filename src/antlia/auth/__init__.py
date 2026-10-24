@@ -40,6 +40,7 @@ from antlia.auth.errors import (
     InvalidCredential,
     MissingCredential,
     MissingExtra,
+    SessionBusy,
     UnknownProfile,
     UnknownSource,
 )
@@ -100,6 +101,7 @@ __all__ = [
     "InvalidCredential",
     "MissingCredential",
     "MissingExtra",
+    "SessionBusy",
     "UnknownProfile",
     "UnknownSource",
 ]

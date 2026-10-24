@@ -76,3 +76,20 @@ class ConnectionFailed(AuthError):
     def __init__(self, source: str, detail: str) -> None:
         super().__init__(f"could not open a {source!r} session: {detail}")
         self.source = source
+
+
+class SessionBusy(ConnectionFailed):
+    """Another process holds the one session this account is allowed.
+
+    Raised before anything reaches the vendor: opening a second ThetaData
+    session would invalidate the first, so the second caller is refused
+    instead, with the holder named.
+    """
+
+    def __init__(self, source: str, holder: str) -> None:
+        super().__init__(
+            source,
+            f"another process holds it ({holder or 'holder unknown'}); one session at a time "
+            "-- wait for it to finish, or stop it",
+        )
+        self.holder = holder

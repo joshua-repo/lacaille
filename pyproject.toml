@@ -183,7 +183,7 @@ source_modules = [
     "antlia.schema",
     "antlia.auth", "antlia.auth.base", "antlia.auth.credentials", "antlia.auth.errors",
     "antlia.auth.fred", "antlia.auth.ibkr", "antlia.auth.pool", "antlia.auth.ratelimit",
-    "antlia.auth.registry", "antlia.auth.spec", "antlia.auth.thetadata", "antlia.auth.trading212",
+    "antlia.auth.registry", "antlia.auth.sessionlock", "antlia.auth.spec", "antlia.auth.thetadata", "antlia.auth.trading212",
     "antlia.auth.yfinance",
     "antlia.gateway", "antlia.gateway.base", "antlia.gateway.control", "antlia.gateway.errors",
     "antlia.gateway.ibc", "antlia.gateway.ibkr", "antlia.gateway.reads", "antlia.gateway.registry",

@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from antlia.auth import registry
+from antlia.auth import registry, sessionlock
 from antlia.auth.credentials import Credential, resolve
 from antlia.auth.errors import AuthError, ConnectionFailed
 from antlia.auth.ratelimit import Limiter, limiter_for
@@ -45,6 +45,8 @@ class _Entry:
     refcount: int = 0
     #: Held for the whole `with` block when the SDK is single-threaded.
     lock: threading.RLock = field(default_factory=threading.RLock)
+    #: The cross-process lock of a `one_session` source, held while pooled.
+    held: sessionlock.Held | None = None
 
 
 _pool: dict[tuple[Any, ...], _Entry] = {}
@@ -90,7 +92,7 @@ def _open(
         if entry is not None:
             # Stale handle: drop it and reconnect, but never while it is in use.
             if entry.refcount == 0:
-                _safe_disconnect(provider, entry.handle)
+                _drop(entry)
                 del _pool[key]
                 _note(
                     logging.WARNING,
@@ -107,7 +109,10 @@ def _open(
         rate = cred.get("rate_limit") or provider.spec.rate
         limiter = limiter_for(source, cred.profile, rate, provider.spec.burst)
         started = time.monotonic()
+        held = None
         try:
+            # Before connect: a second ThetaData session would kill the first.
+            held = sessionlock.acquire(source) if provider.spec.one_session else None
             try:
                 handle = provider.connect(cred, limiter)
             except AuthError:
@@ -117,6 +122,7 @@ def _open(
             except Exception as exc:  # adapter bugs and raw SDK errors alike
                 raise ConnectionFailed(source, f"{type(exc).__name__}: {exc}") from exc
         except AuthError as exc:
+            sessionlock.release(held)
             _note(
                 logging.WARNING,
                 "auth.connect_failed",
@@ -136,7 +142,7 @@ def _open(
             seconds=round(time.monotonic() - started, 3),
         )
 
-        entry = _Entry(handle=handle, provider=provider, limiter=limiter)
+        entry = _Entry(handle=handle, provider=provider, limiter=limiter, held=held)
         _pool[key] = entry
         return key, entry
 
@@ -226,6 +232,14 @@ def limiter(source: str, profile: str | None = None) -> Limiter:
     return limiter_for(source, profile, rate, provider.spec.burst)
 
 
+def _drop(entry: _Entry) -> None:
+    """Disconnect a pooled session and let go of its cross-process lock."""
+    try:
+        _safe_disconnect(entry.provider, entry.handle)
+    finally:
+        sessionlock.release(entry.held)
+
+
 def _safe_disconnect(provider: Any, handle: Any) -> None:
     # A failed close must never mask the caller's work, and a half-closed
     # handle must not stay in the pool -- the caller drops it either way.
@@ -246,7 +260,7 @@ def close(source: str, profile: str | None = None) -> int:
             entry = _pool[key]
             if entry.refcount > 0:
                 continue
-            _safe_disconnect(entry.provider, entry.handle)
+            _drop(entry)
             del _pool[key]
             closed += 1
             _note(logging.INFO, "auth.disconnect", f"{key[0]} closed", key[0], key[1])
@@ -259,7 +273,7 @@ def close_all() -> int:
         keys = list(_pool)
         for key in keys:
             entry = _pool.pop(key)
-            _safe_disconnect(entry.provider, entry.handle)
+            _drop(entry)
             _note(logging.INFO, "auth.disconnect", f"{key[0]} closed", key[0], key[1])
         return len(keys)
 
