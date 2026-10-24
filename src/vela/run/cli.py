@@ -43,23 +43,21 @@ import math
 import os
 import sys
 from collections.abc import Sequence
-from dataclasses import replace
 from pathlib import Path
 
 from antlia import eventlog
 from vela.data.guards import CorporateActionSuspected
 from vela.data.market import MarketView, data_failure
-from vela.engine.loop import BacktestEngine
 from vela.engine.results import Result
 from vela.metrics.curve import curve_stats
 from vela.metrics.trades import TradeStats, trade_stats
+from vela.run import studies
 from vela.run.artifacts import runs_root, write_run
 from vela.run.config import DEFAULTS as D
 from vela.run.config import RunConfig
-from vela.strategy.gate import AlwaysOpen, Gate
+from vela.strategy.gate import AlwaysOpen
 
 #: Haircuts probed by `--breakeven`, in half-spreads.
-_PROBES = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0)
 
 EXIT_OK = 0
 EXIT_MISSING = 3
@@ -256,22 +254,26 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     engine = config.engine()
 
-    gated = _run(market, engine, config)
+    gated = studies.run(market, engine, config)
+    # An ungated run is its own null; a gated one is read against one.
+    null = None if args.iv_rank is None else studies.run(market, engine, config, AlwaysOpen())
     print(_header(args, market))
-    if args.iv_rank is None:
+    if null is None:
         _report("no gate (null)", gated, args.cash_rate)
     else:
         _report(f"IVRank(>={args.iv_rank:g})", gated, args.cash_rate)
-        _report("no gate (null)", _run(market, engine, config, AlwaysOpen()), args.cash_rate)
+        _report("no gate (null)", null, args.cash_rate)
         print("\n  A gated result that does not beat its own null has shown nothing.")
 
     _report_quality(gated)
 
-    if args.envelope:
-        _report_envelope(market, engine, config)
+    envelope = studies.envelope(market, engine, config) if args.envelope else None
+    if envelope is not None:
+        _report_envelope(envelope)
 
-    if args.breakeven:
-        _report_breakeven(market, config)
+    breakeven = studies.breakeven(market, config) if args.breakeven else None
+    if breakeven is not None:
+        _report_breakeven(breakeven)
 
     if args.out != "-":
         strategy = config.strategy()
@@ -282,6 +284,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             engine=engine,
             strategy=strategy,
             label=args.label,
+            null=null,
+            envelope=envelope,
+            breakeven=breakeven,
             invocation={
                 "argv": list(sys.argv[1:] if argv is None else argv),
                 "args": vars(args),
@@ -305,14 +310,6 @@ def _as_of(raw: str | None) -> dt.datetime | None:
         return None
     parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.UTC)
-
-
-def _run(
-    market: MarketView, engine: BacktestEngine, config: RunConfig, gate: Gate | None = None
-) -> Result:
-    # A fresh strategy per run: a gate carries observation history that must
-    # not leak between configurations.
-    return engine.run(market, config.strategy(gate))
 
 
 # -- reporting ----------------------------------------------------------------
@@ -363,26 +360,18 @@ def _verdict(stats: TradeStats) -> str:
     return "significant" if stats.significant else "indistinguishable from zero"
 
 
-def _report_envelope(market: MarketView, engine: BacktestEngine, config: RunConfig) -> None:
-    """Two runs bracketing the answer EOD data cannot give.
-
-    A stop is path-dependent and a daily bar has no path, so close-only
-    marking is optimistic for it. Neither bound is the truth and they must
-    never be ranked against each other -- **the width between them is the
-    finding**. Narrow means EOD granularity is not what limits this result.
-    """
-    optimistic = trade_stats(_run(market, engine, config).trades)
-    pessimistic = trade_stats(_run(market, replace(engine, intraday_stop=True), config).trades)
-    band = pessimistic.total_pnl - optimistic.total_pnl
+def _report_envelope(envelope: studies.Envelope) -> None:
     print("\n  envelope (a bound each, never a ranking):")
-    for label, stats in (
-        ("close-only, optimistic", optimistic),
-        ("intraday,   pessimistic", pessimistic),
+    for label, bound in (
+        ("close-only, optimistic", envelope.optimistic),
+        ("intraday,   pessimistic", envelope.pessimistic),
     ):
-        print(f"    {label:<26} n={stats.n:<3} ${stats.total_pnl:>10,.0f}")
-    width = abs(band) / max(abs(optimistic.total_pnl), 1.0)
-    tail = " (inverted: stopping earlier helped)" if band > 0 else ""
-    print(f"    -> band ${abs(band):,.0f}, {width:.0%} of the close-only result{tail}")
+        print(f"    {label:<26} n={bound.n:<3} ${bound.total_pnl:>10,.0f}")
+    tail = " (inverted: stopping earlier helped)" if envelope.band > 0 else ""
+    print(
+        f"    -> band ${abs(envelope.band):,.0f}, {envelope.width:.0%} of the close-only "
+        f"result{tail}"
+    )
 
 
 def _report_quality(result: Result) -> None:
@@ -411,41 +400,22 @@ def _report_quality(result: Result) -> None:
         )
 
 
-def _report_breakeven(market: MarketView, config: RunConfig) -> None:
-    """The haircut at which this configuration stops making money.
-
-    More informative than the P&L at one assumed haircut, because the
-    assumption is what dominates: measured on this strategy, crossing the
-    spread cost roughly four times the commission and three times the gross
-    edge. The break-even says how good an execution you would need.
-    """
+def _report_breakeven(breakeven: studies.Breakeven) -> None:
     print("\n  break-even haircut (half-spreads crossed per leg):")
-    results = []
-    for haircut in _PROBES:
-        stats = trade_stats(_run(market, config.engine(haircut=haircut), config).trades)
-        results.append((haircut, stats.total_pnl))
-        print(f"    {haircut:>5.2f}   ${stats.total_pnl:>10,.0f}")
-
-    crossing = _interpolate_zero(results)
-    if crossing is None:
+    for haircut, pnl in breakeven.points:
+        print(f"    {haircut:>5.2f}   ${pnl:>10,.0f}")
+    if breakeven.crossing is None:
         verdict = (
             "never positive -- the edge does not survive any crossing cost"
-            if results[0][1] <= 0
+            if breakeven.points[0][1] <= 0
             else "positive at every haircut probed"
         )
         print(f"    -> {verdict}")
     else:
         print(
-            f"    -> breaks even at {crossing:.2f} half-spreads, i.e. fills within "
-            f"{crossing / 2:.0%} of the full spread from the mid"
+            f"    -> breaks even at {breakeven.crossing:.2f} half-spreads, i.e. fills within "
+            f"{breakeven.crossing / 2:.0%} of the full spread from the mid"
         )
-
-
-def _interpolate_zero(points: list[tuple[float, float]]) -> float | None:
-    for (x0, y0), (x1, y1) in zip(points, points[1:], strict=False):
-        if y0 > 0 >= y1:
-            return x0 + (x1 - x0) * y0 / (y0 - y1)
-    return None
 
 
 def _explain_missing_data(args: argparse.Namespace, exc: Exception) -> None:

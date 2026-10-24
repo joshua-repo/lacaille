@@ -24,9 +24,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-#: Summary shapes this reader understands. vela has not versioned its summary
-#: yet (absent = 0); an unknown version is refused rather than guessed at.
-KNOWN_SCHEMAS = (0,)
+#: Summary shapes this reader understands: absent = 0 (written before vela
+#: versioned it), 1 adds schema, quality, null, envelope and breakeven. An
+#: unknown version is refused rather than guessed at.
+KNOWN_SCHEMAS = (0, 1)
 EQUITY_COLUMNS = ("date", "equity")
 #: Cumulative interest on cash, per session. Absent before vela had a cash rate.
 INTEREST = "interest"
