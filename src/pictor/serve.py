@@ -13,6 +13,10 @@ in and `served: true`, so it then subscribes to `/api/events` and refetches
     GET /api/rows?table=eq|option&...   a search of the store (never a fetch)
     GET /api/events   server-sent events: `state` (refetch) or `reload`
     POST /api/integrity   run antlia's integrity check again (it only reads)
+    POST /api/jobs        start a job: {kind, fields, confirm?} (`pictor.jobs`)
+    POST /api/jobs/cancel?id=   interrupt a running job
+    GET /api/jobs         recent jobs, newest first
+    GET /api/job?id=&from=      one job's state and output from a byte offset
 
 A run id is matched against the runs root's own listing, never joined into
 a path (`payload.run_detail`).
@@ -38,7 +42,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from antlia import eventlog
-from pictor import browse, payload
+from pictor import browse, jobs, payload
 from pictor.charts.calendar import TEMPLATE_PATH, render
 from pictor.publish.runs import default_root
 
@@ -165,7 +169,9 @@ def _number(text: str | None) -> float | None:
     return None if text is None else float(text)
 
 
-def handler_for(hub: Hub, runs_root: Path) -> type[BaseHTTPRequestHandler]:
+def handler_for(
+    hub: Hub, runs_root: Path, runner: jobs.Runner | None = None
+) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "pictor"
 
@@ -197,6 +203,19 @@ def handler_for(hub: Hub, runs_root: Path) -> type[BaseHTTPRequestHandler]:
                     self.send_json({"error": f"no run {name!r}"}, HTTPStatus.NOT_FOUND)
                 else:
                     self.send_json(detail)
+            elif url.path == "/api/jobs" and runner is not None:
+                self.send_json(runner.recent())
+            elif url.path == "/api/job" and runner is not None:
+                q = parse_qs(url.query)
+                try:
+                    offset = int((q.get("from") or ["0"])[0])
+                except ValueError:
+                    offset = 0
+                found = runner.output((q.get("id") or [""])[0], offset)
+                if found is None:
+                    self.send_json({"error": "no such job"}, HTTPStatus.NOT_FOUND)
+                else:
+                    self.send_json(found)
             elif url.path == "/api/rows":
                 self.rows(parse_qs(url.query))
             elif url.path == "/api/events":
@@ -205,11 +224,35 @@ def handler_for(hub: Hub, runs_root: Path) -> type[BaseHTTPRequestHandler]:
                 self.send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:  # noqa: N802 -- stdlib's name
-            if urlsplit(self.path).path == "/api/integrity":
+            url = urlsplit(self.path)
+            if url.path == "/api/integrity":
                 started = hub.start_check()
                 self.send_json({"started": started}, HTTPStatus.ACCEPTED)
+            elif url.path == "/api/jobs" and runner is not None:
+                self.start_job()
+            elif url.path == "/api/jobs/cancel" and runner is not None:
+                job_id = (parse_qs(url.query).get("id") or [""])[0]
+                self.send_json({"cancelled": runner.cancel(job_id)}, HTTPStatus.ACCEPTED)
             else:
                 self.send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+        def start_job(self) -> None:
+            assert runner is not None
+            try:
+                length = min(int(self.headers.get("Content-Length") or 0), 10_000)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(body, dict) or not isinstance(body.get("fields", {}), dict):
+                    raise jobs.JobError("send {kind, fields, confirm?}")
+                job = runner.start(
+                    str(body.get("kind")), body.get("fields") or {}, body.get("confirm")
+                )
+            except (jobs.JobError, ValueError) as exc:
+                self.send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+            except jobs.Busy as exc:
+                self.send_json({"error": str(exc), "running": exc.running}, HTTPStatus.CONFLICT)
+                return
+            self.send_json({"id": job.id}, HTTPStatus.ACCEPTED)
 
         def rows(self, query: dict[str, list[str]]) -> None:
             arg = {k: v[0] for k, v in query.items() if v and v[0] != ""}
@@ -275,7 +318,8 @@ def serve(
         lambda: payload.build(served=True, watchlist=watchlist, runs_root=root),
         check=payload.integrity,
     )
-    server = ThreadingHTTPServer((HOST, port), handler_for(hub, root))
+    runner = jobs.Runner(hub.send)
+    server = ThreadingHTTPServer((HOST, port), handler_for(hub, root, runner))
     server.daemon_threads = True
     watcher = Watcher(hub, runs_root=root, store_dirs=(ledger_dir(store), recordings_dir(store)))
     watcher.start()
