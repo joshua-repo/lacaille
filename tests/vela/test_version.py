@@ -8,6 +8,7 @@ import os
 import pytest
 
 from tests.vela.conftest import cached_window
+from vela.data.guards import SPLIT_TABLE
 from vela.data.market import DataVersion, MarketView
 from vela.run.cli import _as_of
 
@@ -69,7 +70,11 @@ def loaded() -> MarketView:
 
 
 def test_a_real_load_records_a_version_for_every_table(loaded: MarketView) -> None:
-    assert set(loaded.version.tables) == {"equity_eod", "option_eod"}
+    # `split` joins once the guard read antlia's split table (Decision 29).
+    read_splits = loaded.corporate_actions.checked_with == SPLIT_TABLE
+    assert set(loaded.version.tables) == {"equity_eod", "option_eod"} | (
+        {"split"} if read_splits else set()
+    )
     assert all(v is not None for v in loaded.version.tables.values())
     assert loaded.version.coverage_verified
     assert not loaded.version.pinned
