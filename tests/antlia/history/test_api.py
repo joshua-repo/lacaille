@@ -286,3 +286,61 @@ def test_holdings_say_what_a_fill_left(fake, tmp_path):
     assert (held.source, held.table, held.symbol) == ("fake", "equity_eod", "AAPL")
     assert held.rows > 0 and held.held and held.last_write is not None
     assert fake.calls == []  # metadata only: no session, no fetch
+
+
+def test_browse_returns_what_is_held_newest_first_and_never_fetches(fake, tmp_path):
+    history.fill("equity_eod", "AAPL", "2026-01-05", "2026-01-09", store=tmp_path)
+    fake.calls.clear()
+    # The window runs past what was filled: browse returns the held part,
+    # where equity_eod(fetch=False) would raise NotCovered.
+    rows = history.browse("equity_eod", "AAPL", "2026-01-01", "2026-01-31", store=tmp_path)
+    dates = rows.column("date").to_pylist()
+    assert dates == sorted(dates, reverse=True) and len(dates) > 1
+    assert (
+        history.browse(
+            "equity_eod", "AAPL", "2026-01-01", "2026-01-31", limit=2, store=tmp_path
+        ).num_rows
+        == 2
+    )
+    assert (
+        history.browse("equity_eod", "MSFT", "2026-01-01", "2026-01-31", store=tmp_path).num_rows
+        == 0
+    )
+    assert fake.calls == []
+    with pytest.raises(NotCovered):
+        history.equity_eod("AAPL", "2026-01-01", "2026-01-31", store=tmp_path, fetch=False)
+
+
+def test_browse_filters_option_contracts(fake, tmp_path):
+    history.fill("option_eod", "AAPL", "2026-01-05", "2026-01-09", store=tmp_path)
+    fake.calls.clear()
+    every = history.browse("option_eod", "AAPL", "2026-01-05", "2026-01-09", store=tmp_path)
+    expiry = every.column("expiration").to_pylist()[0]
+    strikes = sorted(set(every.column("strike").to_pylist()))
+    narrow = (strikes[0], strikes[len(strikes) // 2])
+    picked = history.browse(
+        "option_eod",
+        "AAPL",
+        "2026-01-05",
+        "2026-01-09",
+        expiration=expiry,
+        right="call",
+        strikes=narrow,
+        store=tmp_path,
+    )
+    assert 0 < picked.num_rows < every.num_rows
+    assert set(picked.column("right").to_pylist()) == {"C"}
+    assert set(picked.column("expiration").to_pylist()) == {expiry}
+    assert all(narrow[0] <= k <= narrow[1] for k in picked.column("strike").to_pylist())
+    assert (
+        history.browse(
+            "option_eod", "AAPL", "2026-01-05", "2026-01-09", right="P", store=tmp_path
+        ).num_rows
+        == 0
+    )  # the fake lists calls only
+    assert fake.calls == []
+
+
+def test_browse_refuses_contract_filters_on_a_table_without_contracts(fake, tmp_path):
+    with pytest.raises(ValueError, match="no contract columns"):
+        history.browse("equity_eod", "AAPL", "2026-01-05", "2026-01-09", right="P", store=tmp_path)

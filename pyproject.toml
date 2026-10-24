@@ -168,7 +168,8 @@ forbidden_modules = ["vela.run"]
 name = "nothing in pictor imports its CLI"
 type = "forbidden"
 source_modules = [
-    "pictor.charts", "pictor.payload", "pictor.publish", "pictor.serve", "pictor.status",
+    "pictor.browse", "pictor.charts", "pictor.payload", "pictor.publish", "pictor.serve",
+    "pictor.status",
     "pictor.watchlist",
 ]
 forbidden_modules = ["pictor.cli"]
