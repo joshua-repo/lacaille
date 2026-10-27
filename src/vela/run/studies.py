@@ -7,13 +7,15 @@ one computation, not two that could drift.
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from vela.data.market import MarketView
 from vela.engine.loop import BacktestEngine
-from vela.engine.results import Result
-from vela.metrics.trades import trade_stats
+from vela.engine.results import EquityPoint, Result, Trade
+from vela.metrics.curve import CurveStats, curve_stats
+from vela.metrics.trades import TradeStats, trade_stats
 from vela.strategy.base import Strategy
 from vela.strategy.gate import Gate
 
@@ -101,3 +103,46 @@ def interpolate_zero(points: list[tuple[float, float]]) -> float | None:
         if y0 > 0 >= y1:
             return x0 + (x1 - x0) * y0 / (y0 - y1)
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class Half:
+    trades: TradeStats
+    curve: CurveStats | None
+
+
+@dataclass(frozen=True, slots=True)
+class Split:
+    """One continuous run, cut at `in_sample_end` (vela Decision 32).
+
+    Trades belong to the half their **entry** falls in: a decision made
+    in-sample stays in-sample however late it closes. The curve is cut at the
+    boundary, the out-of-sample half measured from the boundary's equity.
+    Because the engine is causal the in-sample half is the run an
+    in-sample-only window would give, and the out-of-sample half starts warm:
+    a gate's history and the open book carry over, with no cold restart.
+    """
+
+    in_sample_end: dt.date
+    in_sample: Half
+    out_of_sample: Half
+
+
+def split(result: Result, in_sample_end: dt.date, cash_rate: float) -> Split:
+    before = [p for p in result.equity if p.date <= in_sample_end]
+    after = [p for p in result.equity if p.date > in_sample_end]
+    start_after = before[-1].equity if before else result.initial_cash
+
+    def half(trades: list[Trade], points: list[EquityPoint], initial: float) -> Half:
+        curve = (
+            curve_stats(points, initial=initial, risk_free=cash_rate) if len(points) > 1 else None
+        )
+        return Half(trade_stats(trades), curve)
+
+    return Split(
+        in_sample_end,
+        half(
+            [t for t in result.trades if t.opened_on <= in_sample_end], before, result.initial_cash
+        ),
+        half([t for t in result.trades if t.opened_on > in_sample_end], after, start_after),
+    )

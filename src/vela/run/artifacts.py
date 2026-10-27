@@ -91,34 +91,41 @@ def write_run(
     envelope: studies.Envelope | None = None,
     breakeven: studies.Breakeven | None = None,
     config: dict[str, Any] | None = None,
+    split_at: dt.date | None = None,
 ) -> Path:
     """Write one run under `directory`, returning the directory it created."""
-    stamp = _stamp()
-    name = f"{stamp}_{label}" if label else stamp
-    out = _claim(Path(directory), name)
-
-    _write_trades(result, out / "trades.csv")
-    _write_equity(result, out / "equity.csv")
-    (out / "summary.json").write_text(
-        json.dumps(
-            summary(
-                result,
-                market=market,
-                engine=engine,
-                strategy=strategy,
-                invocation=invocation,
-                null=null,
-                envelope=envelope,
-                breakeven=breakeven,
-                config=config,
-            ),
-            indent=2,
-        )
-        + "\n"
+    out = new_folder(directory, label)
+    write_into(
+        out,
+        result,
+        market=market,
+        engine=engine,
+        strategy=strategy,
+        invocation=invocation,
+        null=null,
+        envelope=envelope,
+        breakeven=breakeven,
+        config=config,
+        split_at=split_at,
     )
     # The event log points at the run; the folder stays its only copy (root rule 9).
     log.info(f"wrote {out}", extra={"kind": "vela.run", "data": {"path": str(out)}})
     return out
+
+
+def new_folder(directory: Path | str, label: str | None) -> Path:
+    """A fresh `<stamp>_<label>` folder under `directory`, never an existing one."""
+    stamp = _stamp()
+    return _claim(Path(directory), f"{stamp}_{label}" if label else stamp)
+
+
+def write_into(out: Path, result: Result, **context: Any) -> None:
+    """The three files of one run -- or one combo cell -- into `out`."""
+    out.mkdir(parents=True, exist_ok=True)
+    _write_trades(result, out / "trades.csv")
+    _write_equity(result, out / "equity.csv")
+    record = summary(result, **context)
+    (out / "summary.json").write_text(json.dumps(record, indent=2) + "\n")
 
 
 def summary(
@@ -132,6 +139,8 @@ def summary(
     envelope: studies.Envelope | None = None,
     breakeven: studies.Breakeven | None = None,
     config: dict[str, Any] | None = None,
+    split_at: dt.date | None = None,
+    cell: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The provenance record: what ran, over what, and what came out.
 
@@ -213,6 +222,12 @@ def summary(
             "trades": asdict(null_trades),
             "curve": asdict(null_curve) if null_curve else None,
         }
+    if split_at is not None:
+        record["split"] = asdict(studies.split(result, split_at, engine.cash_rate))
+        if null is not None:
+            record["null"]["split"] = asdict(studies.split(null, split_at, engine.cash_rate))
+    if cell is not None:
+        record["cell"] = cell
     if envelope is not None:
         record["envelope"] = {
             "optimistic": asdict(envelope.optimistic),

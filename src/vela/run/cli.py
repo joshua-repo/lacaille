@@ -44,6 +44,7 @@ without parsing stderr:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as dt
 import math
 import os
@@ -60,10 +61,11 @@ from vela.metrics.curve import curve_stats
 from vela.metrics.trades import TradeStats, trade_stats
 from vela.run import studies
 from vela.run.artifacts import runs_root, write_run
+from vela.run.combo import run_combo
 from vela.run.config import DEFAULTS as D
 from vela.run.config import RunConfig
-from vela.run.spec import RunSpec, SpecError
-from vela.run.spec import load as load_spec
+from vela.run.spec import RunSpec, SpecError, axes, parse_combo, read
+from vela.run.spec import parse as parse_spec
 from vela.strategy.gate import AlwaysOpen
 
 #: Haircuts probed by `--breakeven`, in half-spreads.
@@ -285,7 +287,10 @@ def _main_file(given: list[str]) -> int:
     if args.out is None:
         args.out = str(runs_root())
     try:
-        spec = load_spec(args.file)
+        raw = read(args.file)
+        if axes(raw):
+            return _main_combo(raw, args, given)
+        spec = parse_spec(raw, path=str(Path(args.file).expanduser()))
         if args.as_of is not None:
             spec = spec.with_data(as_of=_as_of(args.as_of))
     except SpecError as exc:
@@ -302,30 +307,45 @@ def _main_file(given: list[str]) -> int:
         args=args,
         invocation={"argv": given, "args": vars(args)},
         config={"path": spec.path, "file": spec.raw},
+        split_at=spec.split_at,
     )
 
 
-def _execute(
-    recipe: studies.Recipe,
-    data: RunConfig,
-    *,
-    gated: str | None,
-    header: Callable[[MarketView], str],
-    args: argparse.Namespace,
-    invocation: dict[str, Any],
-    config: dict[str, Any] | None = None,
-) -> int:
-    """Load, run, run the null and the studies asked for, print, write.
+def _main_combo(raw: dict[str, Any], args: argparse.Namespace, given: list[str]) -> int:
+    """A file with lists in it: every cell, one load of the data (Decision 32)."""
+    combo = parse_combo(raw, path=str(Path(args.file).expanduser()))
+    if args.as_of is not None:
+        pinned = _as_of(args.as_of)
+        combo = dataclasses.replace(
+            combo,
+            cells=tuple(
+                dataclasses.replace(c, spec=c.spec.with_data(as_of=pinned)) for c in combo.cells
+            ),
+        )
+    if args.label:
+        combo = dataclasses.replace(combo, label=args.label)
+    market = _load(combo.cells[0].spec.config, fetch=args.fetch)
+    if isinstance(market, int):
+        return market
+    run_combo(
+        combo,
+        market,
+        out=None if args.out == "-" else Path(args.out).expanduser(),
+        envelope=args.envelope,
+        breakeven=args.breakeven,
+        invocation={"argv": given, "args": vars(args)},
+    )
+    return EXIT_OK
 
-    One path for flags and for files, so a strategy file and the flags it
-    could equally be written as produce the same artifacts."""
-    if not args.fetch:
+
+def _load(data: RunConfig, *, fetch: bool) -> MarketView | int:
+    """The window, or the exit code that says why not."""
+    if not fetch:
         # Provably offline: a covered read costs no vendor requests and never
         # authenticates. Set before antlia is touched.
         os.environ["ANTLIA_HISTORY_FETCH"] = "0"
-
     try:
-        market = data.load()
+        return data.load()
     except CorporateActionSuspected as exc:
         print(f"refusing to run:\n{exc}", file=sys.stderr)
         return EXIT_REFUSED
@@ -338,6 +358,26 @@ def _execute(
         else:
             print(f"cannot run: {exc}", file=sys.stderr)
         return _EXIT_FOR[kind]
+
+
+def _execute(
+    recipe: studies.Recipe,
+    data: RunConfig,
+    *,
+    gated: str | None,
+    header: Callable[[MarketView], str],
+    args: argparse.Namespace,
+    invocation: dict[str, Any],
+    config: dict[str, Any] | None = None,
+    split_at: dt.date | None = None,
+) -> int:
+    """Load, run, run the null and the studies asked for, print, write.
+
+    One path for flags and for files, so a strategy file and the flags it
+    could equally be written as produce the same artifacts."""
+    market = _load(data, fetch=args.fetch)
+    if isinstance(market, int):
+        return market
 
     engine = recipe.engine()
 
@@ -362,6 +402,13 @@ def _execute(
     if breakeven is not None:
         _report_breakeven(breakeven)
 
+    if split_at is not None:
+        cut = studies.split(result, split_at, data.carry)
+        print(f"\n  split at {split_at}:")
+        for name, half in (("in-sample", cut.in_sample), ("out-of-sample", cut.out_of_sample)):
+            t = half.trades
+            print(f"    {name:<14} n={t.n:<3} net ${t.total_pnl:>9,.0f}  t={t.t_stat:>6.2f}")
+
     if args.out != "-":
         path = write_run(
             result,
@@ -375,6 +422,7 @@ def _execute(
             breakeven=breakeven,
             invocation=invocation,
             config=config,
+            split_at=split_at,
         )
         print(f"\nartifacts: {path}")
     return EXIT_OK

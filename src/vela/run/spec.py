@@ -22,7 +22,9 @@ Three rules make a file safe to trust:
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
+import itertools
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -37,7 +39,24 @@ from vela.strategy.gate import AlwaysOpen, Gate, IVRank
 from vela.strategy.pacing import Pacing
 from vela.strategy.structure import Expiry, Single, Structure, Vertical
 
-SECTIONS = ("label", "data", "structure", "entry", "gate", "exit", "execution", "book", "pricing")
+SECTIONS = (
+    "label",
+    "data",
+    "structure",
+    "entry",
+    "gate",
+    "exit",
+    "execution",
+    "book",
+    "pricing",
+    "split",
+)
+#: Where a list may stand, making an axis: the strategy and its costs. Not the
+#: data (a combo is one dataset, loaded once), not pricing (the rate decides the
+#: solved IVs, so it is part of the dataset), not the split.
+AXIS_SECTIONS = ("structure", "entry", "gate", "book", "execution")
+#: A combo larger than this is refused: it is a sign of a grid nobody meant.
+MAX_CELLS = 500
 
 
 class SpecError(ValueError):
@@ -47,8 +66,8 @@ class SpecError(ValueError):
 def _walk_for_lists(value: Any, where: str) -> None:
     if isinstance(value, list):
         raise SpecError(
-            f"{where} is a list: a list is a combo axis, and `vela combo` (not built yet) will "
-            "run one. Give a single value here."
+            f"{where} is a list, and a list is a combo axis; axes may stand in "
+            f"{', '.join(AXIS_SECTIONS)} and [[exit]] only -- a combo is one dataset."
         )
     if isinstance(value, dict):
         for key, inner in value.items():
@@ -139,6 +158,8 @@ class RunSpec:
     label: str | None = None
     path: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
+    #: The last in-sample session, when the file has a [split].
+    split_at: dt.date | None = None
 
     @property
     def gated(self) -> bool:
@@ -243,9 +264,19 @@ def parse(raw: dict[str, Any], *, path: str | None = None) -> RunSpec:
     for section in (execution, book, pricing):
         section.done()
 
+    split = Section(raw.get("split"), "split", required=False)
+    split_at = None
+    if "in_sample_end" in split.raw:
+        split_at = dt.date.fromisoformat(
+            _date(split.take("in_sample_end", str), "split.in_sample_end")
+        )
+        if not start < split_at.isoformat() < end:
+            raise SpecError(f"split.in_sample_end {split_at} must fall inside {start} .. {end}")
+    split.done()
+
     structure = _structure(Section(raw.get("structure"), "structure"))
     exits = tuple(_exit(rule, f"exit[{i}]") for i, rule in enumerate(exits_raw))
-    spec = RunSpec(config, structure, expiry, pacing, exits, gate_spec, label, path, raw)
+    spec = RunSpec(config, structure, expiry, pacing, exits, gate_spec, label, path, raw, split_at)
     try:
         spec.strategy()  # the build check: an exit measured against an infinite extreme
     except ValueError as exc:
@@ -260,12 +291,115 @@ def _as_of(value: str | dt.datetime | None) -> dt.datetime | None:
     return stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.UTC)
 
 
-def load(path: str | Path) -> RunSpec:
+def read(path: str | Path) -> dict[str, Any]:
     file = Path(path).expanduser()
     try:
-        raw = tomllib.loads(file.read_text())
+        return tomllib.loads(file.read_text())
     except FileNotFoundError:
         raise SpecError(f"no strategy file at {file}") from None
     except tomllib.TOMLDecodeError as exc:
         raise SpecError(f"{file} is not valid TOML: {exc}") from None
-    return parse(raw, path=str(file))
+
+
+def load(path: str | Path) -> RunSpec:
+    file = Path(path).expanduser()
+    return parse(read(file), path=str(file))
+
+
+# -- combos (vela Decision 32) -----------------------------------------------------
+
+
+Path_ = tuple[str | int, ...]
+
+
+def axes(raw: dict[str, Any]) -> dict[Path_, list[Any]]:
+    """Every list standing where an axis may, by its path, in file order."""
+    found: dict[Path_, list[Any]] = {}
+
+    def walk(value: Any, path: Path_) -> None:
+        if isinstance(value, list):
+            if not value:
+                raise SpecError(f"{_label(path)} is an empty list: an axis needs a value")
+            found[path] = value
+        elif isinstance(value, dict):
+            for key, inner in value.items():
+                walk(inner, (*path, key))
+
+    for name in AXIS_SECTIONS:
+        if name in raw:
+            walk(raw[name], (name,))
+    for i, rule in enumerate(raw.get("exit", []) if isinstance(raw.get("exit"), list) else []):
+        walk(rule, ("exit", i))
+    return found
+
+
+def _label(path: Path_) -> str:
+    text = ""
+    for part in path:
+        text += f"[{part}]" if isinstance(part, int) else (f".{part}" if text else part)
+    return text
+
+
+def _set(raw: dict[str, Any], path: Path_, value: Any) -> None:
+    node: Any = raw
+    for part in path[:-1]:
+        node = node[part]
+    node[path[-1]] = value
+
+
+@dataclass(frozen=True)
+class Cell:
+    n: int
+    values: dict[str, Any]
+    spec: RunSpec
+
+
+@dataclass(frozen=True)
+class Combo:
+    """A strategy file with lists in it: every cell of the grid, built up front."""
+
+    cells: tuple[Cell, ...]
+    axes: dict[str, list[Any]]
+    label: str | None
+    path: str | None
+    raw: dict[str, Any]
+
+    @property
+    def split_at(self) -> dt.date:
+        at = self.cells[0].spec.split_at
+        assert at is not None  # parse_combo requires it
+        return at
+
+
+def parse_combo(raw: dict[str, Any], *, path: str | None = None) -> Combo:
+    found = axes(raw)
+    count = 1
+    for axis_values in found.values():
+        count *= len(axis_values)
+    if count > MAX_CELLS:
+        raise SpecError(f"{count} cells is more than {MAX_CELLS}: narrow an axis")
+    split = raw.get("split")
+    if not isinstance(split, dict) or "in_sample_end" not in split:
+        raise SpecError(
+            "a combo needs [split] in_sample_end = YYYY-MM-DD: choosing among cells is done "
+            "in-sample, and out-of-sample is what is left to look at"
+        )
+    cells = []
+    for n, combination in enumerate(itertools.product(*found.values())):
+        cell_raw = copy.deepcopy(raw)
+        for axis, value in zip(found, combination, strict=True):
+            _set(cell_raw, axis, value)
+        values = {_label(axis): value for axis, value in zip(found, combination, strict=True)}
+        try:
+            spec = parse(cell_raw, path=path)
+        except SpecError as exc:
+            # Every cell is built before any data loads: one that cannot run stops the lot.
+            raise SpecError(f"cell {n} ({values}): {exc}") from None
+        cells.append(Cell(n, values, spec))
+    return Combo(
+        tuple(cells),
+        {_label(a): v for a, v in found.items()},
+        raw.get("label") if isinstance(raw.get("label"), str) else None,
+        path,
+        raw,
+    )

@@ -1,6 +1,8 @@
 import { panel } from "../components/panel.js";
+import { DATA } from "../data.js";
 import { el } from "../dom.js";
-import { DASH } from "../format.js";
+import { DASH, count } from "../format.js";
+import { state } from "../state.js";
 
 /* Research > Parameters.
  *
@@ -11,6 +13,9 @@ import { DASH } from "../format.js";
  *
  * Field names follow vela's combo config, so the page and the file it will
  * write use one vocabulary.
+ *
+ * With a combo picked on Results, this shows that combo instead: its axes and
+ * their values, the count of cells, the split, and the file as vela parsed it.
  */
 const GROUPS = [
   {title: "Data", meta: "the window every cell runs on, loaded once", fields: [
@@ -49,8 +54,49 @@ function fieldRows(body, fields) {
   }
 }
 
+function comboPanels(root, combo) {
+  const layout = el("div", "panel-grid wide");
+
+  const {root: grid, body} = panel({
+    title: `Grid · ${combo.label || combo.id}`,
+    meta: `${combo.symbol} · in-sample to ${combo.split.in_sample_end}`,
+    tag: `${count(combo.count)} cells`,
+  });
+  body.classList.add("flush");
+  const table = el("table", "data");
+  const head = el("tr");
+  for (const [name, cls] of [["Axis"], ["Values"], ["Count", "num"]]) head.appendChild(el("th", cls || null, name));
+  const thead = el("thead");
+  thead.appendChild(head);
+  table.appendChild(thead);
+  const tbody = el("tbody");
+  for (const [axis, values] of Object.entries(combo.axes)) {
+    const tr = el("tr");
+    tr.append(el("td", "sym", axis), el("td", null, values.join(", ")), el("td", "num", String(values.length)));
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  body.appendChild(table);
+  body.appendChild(el("div", "note pad",
+    "Every cell is written, the losers and the empty ones too; the count is kept so the best cell can be weighed against the number of tries."));
+  layout.appendChild(grid);
+
+  const {root: file, body: fileBody} = panel({
+    title: "The file", meta: combo.config.path || "as vela parsed it"});
+  fileBody.appendChild(el("pre", "job-output", JSON.stringify(combo.config.file || {}, null, 2)));
+  layout.appendChild(file);
+  root.appendChild(layout);
+}
+
 export function buildParameters() {
   const root = document.getElementById("parametersTab");
+  root.replaceChildren();
+  const combo = ((DATA.vela && DATA.vela.combos) || []).find(c => c.id === state.selectedCombo);
+  if (combo) {
+    comboPanels(root, combo);
+    return;
+  }
+  root.appendChild(el("div", "note", "No combo picked. Pick one on Results to see its grid here; below is the shape a combo file takes."));
   const layout = el("div", "split-layout");
 
   /* Two columns of groups, filled so the heights come out close: the long

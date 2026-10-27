@@ -14,7 +14,8 @@ export const signedPct = v => absent(v) ? DASH
 
 export const pct = (v, digits = 1) => absent(v) ? DASH : (v * 100).toFixed(digits) + "%";
 
-export const fixed = (v, digits = 2) => absent(v) ? DASH : v.toFixed(digits);
+/* Signed with a real minus, like the money beside it. */
+export const fixed = (v, digits = 2) => absent(v) ? DASH : v.toFixed(digits).replace(/^-/, "−");
 
 export const count = v => absent(v) ? DASH : v.toLocaleString();
 

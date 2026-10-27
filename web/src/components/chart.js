@@ -47,7 +47,7 @@ function compactMoney(v) {
    always in range and drawn heavier, because for a P&L the question is which
    side of it the line ends on. The end of the line is labelled; the rest is
    the axis, the crosshair and the table's job. */
-export function lineChart(points, {label, format, width = 640, height = 230}) {
+export function lineChart(points, {label, format, marker, width = 640, height = 230}) {
   const wrap = el("div", "chart");
   const m = {top: 14, right: 70, bottom: 26, left: 56};
   const xs = points.map(p => day(p[0]));
@@ -75,6 +75,16 @@ export function lineChart(points, {label, format, width = 640, height = 230}) {
     root.appendChild(tick);
   }
 
+  /* A reference line, e.g. a combo's split: in-sample to its left. A hairline
+     in the muted ink, labelled, never in a data colour. */
+  if (marker && day(marker.date) > xs[0] && day(marker.date) < xs[xs.length - 1]) {
+    const x = X(day(marker.date));
+    root.appendChild(svg("line", {x1: x, x2: x, y1: m.top, y2: height - m.bottom, class: "marker"}));
+    const tag = svg("text", {x: x + 4, y: m.top + 10, class: "tick"});
+    tag.textContent = marker.label;
+    root.appendChild(tag);
+  }
+
   const path = points.map((p, i) => (i ? "L" : "M") + X(xs[i]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join("");
   root.appendChild(svg("path", {class: "area",
     d: `M${X(xs[0])},${Y(0)}` + path.replace(/^M/, "L") + `L${X(xs[xs.length - 1])},${Y(0)}Z`}));
@@ -88,9 +98,9 @@ export function lineChart(points, {label, format, width = 640, height = 230}) {
 
   /* The crosshair finds the date: the pointer only has to be near it. */
   const cross = svg("line", {class: "crosshair", y1: m.top, y2: height - m.bottom, visibility: "hidden"});
-  const marker = svg("circle", {class: "dot", r: 4, visibility: "hidden"});
+  const hoverDot = svg("circle", {class: "dot", r: 4, visibility: "hidden"});
   root.appendChild(cross);
-  root.appendChild(marker);
+  root.appendChild(hoverDot);
   const hit = svg("rect", {x: m.left, y: 0, width: width - m.left - m.right, height, fill: "transparent"});
   root.appendChild(hit);
   wrap.appendChild(root);
@@ -109,10 +119,10 @@ export function lineChart(points, {label, format, width = 640, height = 230}) {
     const x = X(xs[at]);
     cross.setAttribute("x1", x);
     cross.setAttribute("x2", x);
-    marker.setAttribute("cx", x);
-    marker.setAttribute("cy", Y(ys[at]));
+    hoverDot.setAttribute("cx", x);
+    hoverDot.setAttribute("cy", Y(ys[at]));
     cross.setAttribute("visibility", "visible");
-    marker.setAttribute("visibility", "visible");
+    hoverDot.setAttribute("visibility", "visible");
     value.textContent = format(ys[at]);
     date.textContent = points[at][0];
     tip.hidden = false;
@@ -122,7 +132,7 @@ export function lineChart(points, {label, format, width = 640, height = 230}) {
   }
   function hide() {
     cross.setAttribute("visibility", "hidden");
-    marker.setAttribute("visibility", "hidden");
+    hoverDot.setAttribute("visibility", "hidden");
     tip.hidden = true;
   }
   root.addEventListener("pointermove", event => {

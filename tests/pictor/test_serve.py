@@ -137,7 +137,9 @@ def test_rows_route_answers_a_search_and_refuses_a_bad_one(server, monkeypatch):
     from pictor import browse
 
     monkeypatch.setattr(browse, "eq_rows", lambda symbol, start, end: {"query": {"symbol": symbol}})
-    assert json.loads(get(url + "api/rows?table=eq&symbol=AAPL&start=")[2]) == {"query": {"symbol": "AAPL"}}
+    assert json.loads(get(url + "api/rows?table=eq&symbol=AAPL&start=")[2]) == {
+        "query": {"symbol": "AAPL"}
+    }
     with pytest.raises(urllib.error.HTTPError) as caught:
         get(url + "api/rows?table=option&strike_lo=abc")
     assert caught.value.code == 400
@@ -169,8 +171,12 @@ def test_the_integrity_check_runs_on_request_and_once_at_a_time(runs):
 
 
 def post(url, body):
-    request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                     headers={"Content-Type": "application/json"})
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode(),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
     with urllib.request.urlopen(request, timeout=5) as r:
         return r.status, json.loads(r.read())
 
@@ -182,8 +188,17 @@ def job_server(runs, tmp_path, monkeypatch):
     monkeypatch.setenv("ANTLIA_STORE", str(tmp_path / "store"))
     monkeypatch.setenv("LACAILLE_JOBS", str(tmp_path / "jobs"))
     spec = jobs.KINDS["plan"]
-    monkeypatch.setitem(jobs.KINDS, "plan", jobs.Kind(
-        "plan", "", False, spec.clean, lambda f: [sys.executable, "-c", "import time; time.sleep(5)"]))
+    monkeypatch.setitem(
+        jobs.KINDS,
+        "plan",
+        jobs.Kind(
+            "plan",
+            "",
+            False,
+            spec.clean,
+            lambda f: [sys.executable, "-c", "import time; time.sleep(5)"],
+        ),
+    )
     hub = serve.Hub(lambda: payload.build(served=True, runs_root=runs))
     runner = jobs.Runner(hub.send)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), serve.handler_for(hub, runs, runner))
@@ -215,3 +230,47 @@ def test_jobs_start_refuse_and_report(job_server):
     assert one["kind"] == "plan" and one["offset"] == 0
     status, cancelled = post(url + f"api/jobs/cancel?id={started['id']}", {})
     assert cancelled == {"cancelled": True}
+
+
+def write_combo(root, name="aapl/20261025T100000Z_grid", cells=2):
+    folder = root / name
+    for n in range(cells):
+        cell = write_run(root, f"{name}/cells/{n}")
+        summary = json.loads((cell / "summary.json").read_text())
+        summary["cell"] = {"n": n, "values": {"structure.moneyness": 1.0 + n / 20}}
+        half = {"trades": {"n": 3 + n, "total_pnl": 10.0 * n, "t_stat": 0.5}, "curve": None}
+        summary["split"] = {"in_sample_end": "2025-09-03", "in_sample": half, "out_of_sample": half}
+        (cell / "summary.json").write_text(json.dumps(summary))
+    (folder / "combo.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "label": "grid",
+                "run_at": "2026-10-25T10:00:00+00:00",
+                "count": cells,
+                "axes": {"structure.moneyness": [1.0 + n / 20 for n in range(cells)]},
+                "split": {"in_sample_end": "2025-09-03"},
+                "data": {"symbol": "AAPL"},
+                "config": {"path": "grid.toml", "file": {}},
+            }
+        )
+    )
+    return folder
+
+
+def test_combo_cells_are_grouped_apart_from_runs(runs):
+    write_combo(runs)
+    section = payload.vela_section(runs)
+    assert [r["id"] for r in section["runs"]] == ["aapl/20261024T115900Z"]  # the single run
+    (combo,) = section["combos"]
+    assert combo["id"] == "aapl/20261025T100000Z_grid" and combo["count"] == 2
+    assert [c["n"] for c in combo["cells"]] == [0, 1]  # cell order
+    assert combo["cells"][1]["in_sample"] == {
+        "trades": 4,
+        "net": 10.0,
+        "t_stat": 0.5,
+        "excess": None,
+    }
+    # A cell is served like a run, by its own id.
+    detail = payload.run_detail(combo["cells"][0]["id"], runs)
+    assert detail is not None and detail["summary"]["cell"]["n"] == 0

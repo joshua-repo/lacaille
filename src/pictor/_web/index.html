@@ -34,7 +34,7 @@
   }
 })();
 const DATA = __PICTOR_DATA__;
-function goLive(rebuild) {
+function goLive(rebuild2) {
   if (!DATA.served || typeof EventSource === "undefined") return;
   const events = new EventSource("/api/events");
   events.addEventListener("state", async () => {
@@ -43,7 +43,7 @@ function goLive(rebuild) {
     const fresh = await response.json();
     for (const key of Object.keys(DATA)) delete DATA[key];
     Object.assign(DATA, fresh);
-    rebuild();
+    rebuild2();
   });
   events.addEventListener("reload", () => location.reload());
   events.addEventListener("job", () => document.dispatchEvent(new Event("pictor:job")));
@@ -90,7 +90,7 @@ const absent = (v) => v === null || v === void 0 || typeof v === "number" && !is
 const money = (v) => absent(v) ? DASH : (v < 0 ? "−$" : "$") + Math.abs(v).toLocaleString(void 0, { maximumFractionDigits: 0 });
 const signedPct = (v) => absent(v) ? DASH : (v < 0 ? "−" : "+") + Math.abs(v * 100).toFixed(2) + "%";
 const pct = (v, digits = 1) => absent(v) ? DASH : (v * 100).toFixed(digits) + "%";
-const fixed = (v, digits = 2) => absent(v) ? DASH : v.toFixed(digits);
+const fixed = (v, digits = 2) => absent(v) ? DASH : v.toFixed(digits).replace(/^-/, "−");
 const count = (v) => absent(v) ? DASH : v.toLocaleString();
 const when = (iso) => !iso ? DASH : new Date(iso).toLocaleString(
   void 0,
@@ -316,6 +316,8 @@ const state = {
   researchTab: "data",
   /* The run Results shows in detail, by id. Kept across live rebuilds. */
   selectedRun: null,
+  /* The combo Results opened, by id; its cells fill the Cells table and Parameters. */
+  selectedCombo: null,
   /* Data's last searches, kept across live rebuilds; null is the latest rows. */
   eqAnswer: null,
   optionAnswer: null,
@@ -352,7 +354,7 @@ function compactMoney(v) {
   const body = a >= 1e6 ? (a / 1e6).toFixed(1) + "M" : a >= 1e3 ? (a / 1e3).toFixed(a >= 1e4 || a % 1e3 === 0 ? 0 : 1) + "K" : a.toFixed(0);
   return v === 0 ? "0" : (v < 0 ? "−$" : "$") + body;
 }
-function lineChart(points, { label, format, width = 640, height = 230 }) {
+function lineChart(points, { label, format, marker, width = 640, height = 230 }) {
   const wrap = el("div", "chart");
   const m = { top: 14, right: 70, bottom: 26, left: 56 };
   const xs = points.map((p) => day(p[0]));
@@ -387,6 +389,13 @@ function lineChart(points, { label, format, width = 640, height = 230 }) {
     tick.textContent = monthYear(t);
     root.appendChild(tick);
   }
+  if (marker && day(marker.date) > xs[0] && day(marker.date) < xs[xs.length - 1]) {
+    const x = X(day(marker.date));
+    root.appendChild(svg("line", { x1: x, x2: x, y1: m.top, y2: height - m.bottom, class: "marker" }));
+    const tag = svg("text", { x: x + 4, y: m.top + 10, class: "tick" });
+    tag.textContent = marker.label;
+    root.appendChild(tag);
+  }
   const path = points.map((p, i) => (i ? "L" : "M") + X(xs[i]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join("");
   root.appendChild(svg("path", {
     class: "area",
@@ -399,9 +408,9 @@ function lineChart(points, { label, format, width = 640, height = 230 }) {
   end.textContent = format(ys[last]);
   root.appendChild(end);
   const cross = svg("line", { class: "crosshair", y1: m.top, y2: height - m.bottom, visibility: "hidden" });
-  const marker = svg("circle", { class: "dot", r: 4, visibility: "hidden" });
+  const hoverDot = svg("circle", { class: "dot", r: 4, visibility: "hidden" });
   root.appendChild(cross);
-  root.appendChild(marker);
+  root.appendChild(hoverDot);
   const hit = svg("rect", { x: m.left, y: 0, width: width - m.left - m.right, height, fill: "transparent" });
   root.appendChild(hit);
   wrap.appendChild(root);
@@ -418,10 +427,10 @@ function lineChart(points, { label, format, width = 640, height = 230 }) {
     const x = X(xs[at]);
     cross.setAttribute("x1", x);
     cross.setAttribute("x2", x);
-    marker.setAttribute("cx", x);
-    marker.setAttribute("cy", Y(ys[at]));
+    hoverDot.setAttribute("cx", x);
+    hoverDot.setAttribute("cy", Y(ys[at]));
     cross.setAttribute("visibility", "visible");
-    marker.setAttribute("visibility", "visible");
+    hoverDot.setAttribute("visibility", "visible");
     value.textContent = format(ys[at]);
     date.textContent = points[at][0];
     tip.hidden = false;
@@ -431,7 +440,7 @@ function lineChart(points, { label, format, width = 640, height = 230 }) {
   }
   function hide() {
     cross.setAttribute("visibility", "hidden");
-    marker.setAttribute("visibility", "hidden");
+    hoverDot.setAttribute("visibility", "hidden");
     tip.hidden = true;
   }
   root.addEventListener("pointermove", (event) => {
@@ -953,8 +962,51 @@ function fieldRows(body, fields) {
     body.appendChild(row2);
   }
 }
+function comboPanels(root, combo) {
+  const layout = el("div", "panel-grid wide");
+  const { root: grid, body } = panel({
+    title: `Grid · ${combo.label || combo.id}`,
+    meta: `${combo.symbol} · in-sample to ${combo.split.in_sample_end}`,
+    tag: `${count(combo.count)} cells`
+  });
+  body.classList.add("flush");
+  const table = el("table", "data");
+  const head = el("tr");
+  for (const [name, cls] of [["Axis"], ["Values"], ["Count", "num"]]) head.appendChild(el("th", cls || null, name));
+  const thead = el("thead");
+  thead.appendChild(head);
+  table.appendChild(thead);
+  const tbody = el("tbody");
+  for (const [axis, values] of Object.entries(combo.axes)) {
+    const tr = el("tr");
+    tr.append(el("td", "sym", axis), el("td", null, values.join(", ")), el("td", "num", String(values.length)));
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  body.appendChild(table);
+  body.appendChild(el(
+    "div",
+    "note pad",
+    "Every cell is written, the losers and the empty ones too; the count is kept so the best cell can be weighed against the number of tries."
+  ));
+  layout.appendChild(grid);
+  const { root: file, body: fileBody } = panel({
+    title: "The file",
+    meta: combo.config.path || "as vela parsed it"
+  });
+  fileBody.appendChild(el("pre", "job-output", JSON.stringify(combo.config.file || {}, null, 2)));
+  layout.appendChild(file);
+  root.appendChild(layout);
+}
 function buildParameters() {
   const root = document.getElementById("parametersTab");
+  root.replaceChildren();
+  const combo = (DATA.vela && DATA.vela.combos || []).find((c) => c.id === state.selectedCombo);
+  if (combo) {
+    comboPanels(root, combo);
+    return;
+  }
+  root.appendChild(el("div", "note", "No combo picked. Pick one on Results to see its grid here; below is the shape a combo file takes."));
   const layout = el("div", "split-layout");
   const columns = [el("div"), el("div")];
   const placement = { Data: 0, Split: 0, Strategy: 1, Execution: 0 };
@@ -1094,6 +1146,99 @@ function runsTable(runs, onPick) {
   table.appendChild(tbody);
   return table;
 }
+const half = (h) => h ? [count(h.trades), money(h.net), fixed(h.t_stat)] : [DASH, DASH, DASH];
+function selectableRow(id, selected, onPick) {
+  const row2 = el("tr", "selectable" + (selected ? " selected" : ""));
+  row2.tabIndex = 0;
+  row2.addEventListener("click", () => onPick(id));
+  row2.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      onPick(id);
+    }
+  });
+  return row2;
+}
+function headed(table, names) {
+  const thead = el("thead");
+  const tr = el("tr");
+  for (const [name, cls] of names) tr.appendChild(el("th", cls || null, name));
+  thead.appendChild(tr);
+  table.appendChild(thead);
+}
+function combosTable(combos, onPick) {
+  const table = el("table", "data");
+  headed(table, [["When"], ["Symbol"], ["Label"], ["Cells", "num"], ["Axes"], ["In-sample to"]]);
+  const tbody = el("tbody");
+  for (const c of combos) {
+    const row2 = selectableRow(c.id, c.id === state.selectedCombo, onPick);
+    const axes = Object.entries(c.axes).map(([k, v]) => `${k.split(".").pop()} ×${v.length}`).join(", ");
+    for (const [text, cls] of [
+      [when(c.run_at), "muted"],
+      [c.symbol || DASH, "sym"],
+      [c.label || DASH],
+      [count(c.count), "num"],
+      [axes || DASH],
+      [c.split.in_sample_end || DASH, "muted"]
+    ]) {
+      row2.appendChild(el("td", cls || null, text));
+    }
+    tbody.appendChild(row2);
+  }
+  table.appendChild(tbody);
+  return table;
+}
+function cellsTable(combo, onPick) {
+  const axes = Object.keys(combo.axes);
+  const table = el("table", "data");
+  const head = el("thead");
+  const groups = el("tr");
+  const span = (text, n) => {
+    const th = el("th", text ? "group" : null, text);
+    th.colSpan = n;
+    return th;
+  };
+  groups.append(
+    span("", 1),
+    span("Axes", axes.length || 1),
+    span("In-sample", 3),
+    span("Out-of-sample", 3),
+    span("", 2)
+  );
+  const cols = el("tr");
+  for (const [name, cls] of [
+    ["Cell"],
+    ...(axes.length ? axes : ["—"]).map((a) => [a.split(".").pop()]),
+    ["Trades", "num"],
+    ["Net", "num"],
+    ["t", "num"],
+    ["Trades", "num"],
+    ["Net", "num"],
+    ["t", "num"],
+    ["Null net", "num"],
+    ["Note"]
+  ]) cols.appendChild(el("th", cls || null, name));
+  head.append(groups, cols);
+  table.appendChild(head);
+  const tbody = el("tbody");
+  for (const c of combo.cells) {
+    const row2 = selectableRow(c.id, c.id === state.selectedRun, onPick);
+    const empty = c.in_sample && c.out_of_sample && !c.in_sample.trades && !c.out_of_sample.trades;
+    const note = empty && Object.keys(c.declined).length ? "all declined: " + Object.entries(c.declined).map(([k, n]) => `${k} ×${n}`).join(", ") : "";
+    const values = [
+      [String(c.n), "sym"],
+      ...axes.map((a) => [String(c.values[a] ?? DASH)]),
+      ...half(c.in_sample).map((v) => [v, "num"]),
+      ...half(c.out_of_sample).map((v) => [v, "num"]),
+      [money(c.null_in_sample && c.null_in_sample.net), "num muted"],
+      [note, "muted"]
+    ];
+    for (const [text, cls] of values) row2.appendChild(el("td", cls || null, text));
+    tbody.appendChild(row2);
+  }
+  table.appendChild(tbody);
+  return table;
+}
 function kvTable(rows) {
   const table = el("table", "data");
   const tbody = el("tbody");
@@ -1140,7 +1285,7 @@ function studies(summary) {
   if (!q && !e && !b) node.appendChild(emptyBody("This run predates schema 1: vela wrote no studies for it.", 120));
   return node;
 }
-function detailPanes(run) {
+function detailPanes(run, marker) {
   const curve = panel({
     title: "Trading P&L",
     meta: run ? `${run.symbol} · equity less cash interest less starting cash` : "the selected run's curve",
@@ -1159,7 +1304,7 @@ function detailPanes(run) {
     curve.body.appendChild(emptyBody("Loading…", 230));
     fetchRun(run.id).then((detail) => {
       if (state.selectedRun !== run.id) return;
-      curve.body.replaceChildren(detail.pnl.length ? lineChart(detail.pnl, { label: `Trading P&L of ${run.symbol}, ${detail.pnl[0][0]} to ${detail.pnl[detail.pnl.length - 1][0]}`, format: money }) : emptyBody("No curve: " + (detail.pnl_error || "equity.csv is empty"), 230));
+      curve.body.replaceChildren(detail.pnl.length ? lineChart(detail.pnl, { label: `Trading P&L of ${run.symbol}, ${detail.pnl[0][0]} to ${detail.pnl[detail.pnl.length - 1][0]}`, format: money, marker }) : emptyBody("No curve: " + (detail.pnl_error || "equity.csv is empty"), 230));
       facts.body.replaceChildren(studies(detail.summary));
     }).catch((err) => {
       curve.body.replaceChildren(emptyBody(String(err), 230));
@@ -1167,12 +1312,21 @@ function detailPanes(run) {
   }
   return [curve.root, facts.root];
 }
+function rebuild() {
+  buildResults();
+  buildParameters();
+}
 function buildResults() {
   const root = document.getElementById("resultsTab");
   root.replaceChildren();
   const vela = DATA.vela || { runs: [] };
   const runs = vela.runs || [];
-  if (!runs.some((r) => r.id === state.selectedRun)) state.selectedRun = runs.length ? runs[0].id : null;
+  const combos = vela.combos || [];
+  const combo = combos.find((c) => c.id === state.selectedCombo) || null;
+  if (!combo) state.selectedCombo = null;
+  const cells = combo ? combo.cells : [];
+  const known = [...runs, ...cells].some((r) => r.id === state.selectedRun);
+  if (!known) state.selectedRun = cells.length ? cells[0].id : runs.length ? runs[0].id : null;
   const launch = el("div", "panel-grid wide");
   const latest = DATA.antlia && DATA.antlia.option && DATA.antlia.option.query || {};
   launch.appendChild(jobForm({
@@ -1219,18 +1373,55 @@ function buildResults() {
   body.classList.add("flush");
   if (vela.error) body.appendChild(emptyBody("The runs folder could not be read: " + vela.error, 120));
   else if (!runs.length) body.appendChild(emptyBody("No run yet. Each vela run writes a folder here; this table gets one row per run.", 120));
-  else body.appendChild(runsTable(runs, (id) => {
-    state.selectedRun = id;
-    buildResults();
-  }));
+  else body.appendChild(runsTable(runs, (id) => pickRun(id)));
   if (vela.skipped) body.appendChild(el("div", "note pad", `${vela.skipped} older runs skipped: they predate recorded invocations.`));
+  const pickRun = (id) => {
+    state.selectedRun = id;
+    state.selectedCombo = null;
+    rebuild();
+  };
+  const pickCombo = (id) => {
+    state.selectedCombo = id;
+    const picked = combos.find((c) => c.id === id);
+    state.selectedRun = picked && picked.cells.length ? picked.cells[0].id : null;
+    rebuild();
+  };
+  const pickCell = (id) => {
+    state.selectedRun = id;
+    rebuild();
+  };
+  if (combos.length) {
+    const { root: comboList, body: comboBody } = panel({
+      title: "Combos",
+      meta: "a strategy file with lists: every cell, one load of the data",
+      tag: combos.length + (combos.length === 1 ? " combo" : " combos"),
+      cls: "stack"
+    });
+    comboBody.classList.add("flush");
+    comboBody.appendChild(combosTable(combos, pickCombo));
+    root.appendChild(comboList);
+  }
+  if (combo) {
+    const { root: cellList, body: cellBody } = panel({
+      title: `Cells · ${combo.label || combo.id}`,
+      meta: `${combo.count} cells · in-sample to ${combo.split.in_sample_end} · choose in-sample; look at out-of-sample once`,
+      tag: `best of ${combo.count} is the least trustworthy number`,
+      cls: "stack"
+    });
+    cellBody.classList.add("flush");
+    cellBody.appendChild(cellsTable(combo, pickCell));
+    root.appendChild(cellList);
+  }
   root.appendChild(list);
   const grid = el("div", "panel-grid wide");
-  for (const pane of detailPanes(runs.find((r) => r.id === state.selectedRun))) grid.appendChild(pane);
+  const cell = cells.find((c) => c.id === state.selectedRun);
+  const target = cell ? { id: cell.id, symbol: combo.symbol, label: `cell ${cell.n}` } : runs.find((r) => r.id === state.selectedRun);
+  const marker = cell ? { date: combo.split.in_sample_end, label: "in-sample | out-of-sample" } : null;
+  for (const pane of detailPanes(target, marker)) grid.appendChild(pane);
   grid.appendChild(emptyPanel({
     title: "Parameter map",
     meta: "one figure across two axes of a combo's grid",
-    tag: "needs vela combo",
+    tag: "not built",
     text: "A heatmap of the grid, so the shape of the result is visible rather than one cell.",
     height: 200
   }));
@@ -1253,7 +1444,7 @@ const SUBTITLES = {
   },
   research: {
     data: () => "fixed datasets · what is cached, what last happened to it · " + generated(),
-    parameters: () => "one combo config · any value given as a list is an axis",
+    parameters: () => state.selectedCombo ? "the picked combo: its axes, its cells, its file" : "one combo config · any value given as a list is an axis",
     results: () => (DATA.vela ? DATA.vela.runs.length : 0) + " runs · every one listed, the null beside a gated run · " + generated()
   }
 };
@@ -1292,6 +1483,7 @@ onShow();
 goLive(() => {
   buildData();
   buildResults();
+  buildParameters();
   onShow();
 });
 startWatching();</script>
@@ -1783,6 +1975,7 @@ startWatching();</script>
   .chart-svg .dot { fill: var(--cat-blue); stroke: var(--surface-solid); stroke-width: 2; }
   .chart-svg .end-label { fill: var(--text-primary); font-size: 12px; font-weight: 600; }
   .chart-svg .crosshair { stroke: var(--text-muted); stroke-width: 1; }
+  .chart-svg .marker { stroke: var(--text-muted); stroke-width: 1; opacity: 0.7; }
   .chart-tip {
     position: absolute; top: 0; pointer-events: none; white-space: nowrap;
     padding: 6px 9px; font-size: 12px; color: var(--text-secondary);
