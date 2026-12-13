@@ -55,7 +55,6 @@ def _fmt(outcome: Outcome, value: float | None) -> str:
 def compose(q: Question, outcome: Outcome, t: dict[str, Any], b: dict[str, Any]) -> Text:
     data = t["data"]
     fill = t["engine"]["fill"]
-    args = t["invocation"]["args"]
     sym = data["symbol"]
 
     sentences = [q.question]
