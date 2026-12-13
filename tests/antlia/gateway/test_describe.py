@@ -25,7 +25,7 @@ def test_an_unknown_name_raises_rather_than_reporting_no_gateway():
 def test_the_defaults_are_the_published_ports():
     info = gateway.describe("ibkr", "live")
     assert info is not None
-    assert info.screen_url == "http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale"
+    assert info.screen_url == "http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale&quality=9"
     assert info.vnc_addr == "127.0.0.1:5900"
     # No IBC command server in this deployment, so none unless configured.
     assert info.control_addr is None and info.control is False

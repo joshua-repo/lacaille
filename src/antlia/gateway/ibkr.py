@@ -68,8 +68,10 @@ SCREEN_PATH = "/vnc.html"
 
 #: `autoconnect=1` is what stops noVNC drawing its credential dialog once a
 #: password is supplied; `resize=scale` fits the gateway's window to whatever
-#: the panel gives it. Neither is a preference a consumer should have to know.
-SCREEN_PARAMS = (("autoconnect", "1"), ("resize", "scale"))
+#: the panel gives it; `quality=9` stops noVNC's default JPEG level (6) from
+#: smearing the login dialog's small text. None is a preference a consumer
+#: should have to know.
+SCREEN_PARAMS = (("autoconnect", "1"), ("resize", "scale"), ("quality", "9"))
 
 #: The plain environment variable the VNC password is also read from, named to
 #: match the gateway compose project's own. It is the *last* place consulted,
