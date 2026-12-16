@@ -177,7 +177,7 @@ def _read(
         if fetch:
             ingest.run(base, src, spec, name, span, workers=workers, **scoped)
             continue
-        intent = ingest.plan(base, src, spec, name, span, **scoped)
+        intent = ingest.plan(base, src, spec, name, span, price=False, **scoped)
         if intent.requests:
             # The first uncovered symbol names itself and the command that
             # fixes it. Naming all of them would produce a hint you cannot run.
@@ -600,7 +600,7 @@ def coverage(
     if scoped is None:
         return report(requested, [requested], refused)
 
-    intent = ingest.plan(base, src, spec, symbol, requested, **scoped)
+    intent = ingest.plan(base, src, spec, symbol, requested, price=False, **scoped)
     if intent.beyond_horizon is not None:
         # Outside the plan's entitlement. It is not missing -- nothing will
         # ever fill it -- and reporting it as complete would let a backtest run

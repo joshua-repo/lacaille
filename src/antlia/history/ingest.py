@@ -158,9 +158,13 @@ def plan(
     window: Window,
     *,
     refresh: bool = False,
+    price: bool = True,
     **options: Any,
 ) -> Plan:
     """What is missing, as the exact requests that would fill it.
+
+    `price=False` skips a priced source's estimates. A read and `coverage()`
+    plan only to name what is missing, and must not reach the vendor to do it.
 
     `refresh=True` plans the whole eligible window regardless of what the
     ledger already settles. It is the only way a **second append** for a key
@@ -182,7 +186,7 @@ def plan(
         return Plan(spec.name, symbol, src.name, window, None, (), beyond, unpublished)
 
     requests: list[Request] = []
-    for scope in src.scopes(spec.name, symbol, eligible, **options):
+    for scope in src.scopes(spec.name, symbol, eligible, **{"store": base, **options}):
         span = scope.clamp(eligible)
         if span is None:
             continue
@@ -195,8 +199,9 @@ def plan(
         for gap in subtract(span, known):
             cap = src.max_span_days
             for chunk in gap.chunks(cap) if cap else [gap]:
-                price = src.cost(spec.name, symbol, chunk, scope) if src.priced else None
-                requests.append(Request(scope, chunk, price))
+                priced = price and src.priced
+                estimate = src.cost(spec.name, symbol, chunk, scope) if priced else None
+                requests.append(Request(scope, chunk, estimate))
 
     return Plan(spec.name, symbol, src.name, window, eligible, tuple(requests), beyond, unpublished)
 
@@ -397,9 +402,11 @@ def _one(
         detail = json.dumps(answer.detail, sort_keys=True)
     else:
         frame = answer
-    if frame is None or frame.num_rows == 0:
+    written = None if frame is None else store.write(base, src.name, spec, frame, date_expression)
+    if written is None or written.rows == 0:
         # The vendor answered and had nothing: a holiday, or a contract that
-        # never traded. Settled, and never asked for again.
+        # never traded. Settled, and never asked for again. A streamed answer
+        # is only known to be empty once it has been read through.
         return ledger.Entry(
             src.name,
             spec.name,
@@ -410,7 +417,6 @@ def _one(
             ledger.EMPTY,
             detail,
         )
-    written = store.write(base, src.name, spec, frame, date_expression)
     return ledger.Entry(
         src.name,
         spec.name,

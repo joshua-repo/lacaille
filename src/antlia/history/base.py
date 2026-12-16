@@ -130,7 +130,13 @@ class HistorySource(abc.ABC):
 
     @abc.abstractmethod
     def scopes(self, table: str, symbol: str, window: Window, **options: Any) -> list[Scope]:
-        """The units of work covering `window`, in the order to fetch them."""
+        """The units of work covering `window`, in the order to fetch them.
+
+        `options` include `store`, the store root, for a source whose units of
+        work depend on what is already held (Databento's universe is chosen
+        from the store's contract list and closes). Reading it is allowed;
+        fetching is not.
+        """
 
     @abc.abstractmethod
     def fetch(
@@ -180,7 +186,8 @@ class Fetched:
     which is what the cumulative budget sums).
     """
 
-    table: pa.Table | None
+    #: A reader when the answer is too big to hold at once (a day of ticks).
+    table: pa.Table | pa.RecordBatchReader | None
     detail: dict[str, Any]
 
 
