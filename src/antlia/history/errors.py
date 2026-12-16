@@ -78,6 +78,22 @@ class IngestFailed(HistoryError):
         self.source = source
 
 
+class AmbiguousSource(HistoryError):
+    """Two or more registered sources serve a table, and the caller named none.
+
+    Nobody wins silently: the chain's order is a default only where it cannot
+    be wrong, which is a table with one source. With two, a read that picked
+    the first would answer for one vendor while the caller assumed the other.
+    """
+
+    def __init__(self, table: str, sources: list[str]) -> None:
+        super().__init__(
+            f"{table} is served by {', '.join(sources)}; name one with source= (or --source)"
+        )
+        self.table = table
+        self.sources = sources
+
+
 class CostNotConfirmed(HistoryError):
     """A fill would spend money, and the caller has not confirmed the amount.
 
@@ -128,6 +144,7 @@ class OverBudget(HistoryError):
 # credential problem. Registered here so `except (HistoryError, NotEntitled)`
 # is never the thing a reader has to remember.
 __all__ = [
+    "AmbiguousSource",
     "CostNotConfirmed",
     "HistoryError",
     "IngestFailed",

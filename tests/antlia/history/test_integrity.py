@@ -15,7 +15,7 @@ from antlia import history
 from antlia.history import integrity, ledger, store
 from antlia.history.types import EQUITY_EOD, Window
 
-from .fakes import FakeHistory
+from .fakes import FakeHistory, install
 
 D = dt.date
 SPAN = ("2026-01-05", "2026-01-16")
@@ -24,7 +24,7 @@ SPAN = ("2026-01-05", "2026-01-16")
 @pytest.fixture
 def warm(tmp_path):
     src = FakeHistory()
-    history.register("fake", src, first=True)
+    install(src)
     history.equity_eod("AAPL", *SPAN, store=tmp_path)
     return src
 
@@ -102,7 +102,7 @@ def test_a_failed_move_never_leaves_a_partial_file(tmp_path, monkeypatch):
     # or none, never a truncated one. Before it staged, this produced exactly
     # the poisoned store the test above has to repair.
     src = FakeHistory()
-    history.register("fake", src, first=True)
+    install(src)
     span = Window(D(2026, 1, 5), D(2026, 1, 9))
     frame = src.fetch("equity_eod", "AAPL", span, src.scopes("equity_eod", "AAPL", span)[0])
 

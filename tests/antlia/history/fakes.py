@@ -157,3 +157,20 @@ class FakeHistory(HistorySource):
 
     def verify(self) -> str:
         return "fake: fine"
+
+
+def install(src: HistorySource, name: str = "fake") -> HistorySource:
+    """Make `src` the one source of its tables, as the tests' stand-in vendor.
+
+    Registering a fake beside ThetaData would leave two sources serving
+    `equity_eod`, and a read naming no source is then refused
+    (`AmbiguousSource`) -- the rule, not a test inconvenience. So the built-in
+    sources that share a table with the fake are taken out of the chain.
+    """
+    from antlia.history import registry
+
+    for other in registry.chain():
+        if other != name and registry.get(other).tables & src.tables:
+            registry.unregister(other)
+    registry.register(name, src, first=True)
+    return src

@@ -10,7 +10,7 @@ import pytest
 from antlia import history
 from antlia.history.cli import main
 
-from .fakes import FakeHistory
+from .fakes import FakeHistory, install
 
 D = dt.date
 
@@ -18,7 +18,7 @@ D = dt.date
 @pytest.fixture
 def fake(tmp_path):
     src = FakeHistory()
-    history.register("fake", src, first=True)
+    install(src)
     return src
 
 
@@ -157,13 +157,13 @@ def test_verify_fails_loudly(capsys, tmp_path):
         def verify(self):
             raise history.IngestFailed("fake", "the data channel is down")
 
-    history.register("fake", Broken(), first=True)
+    install(Broken())
     code, out = run(capsys, "--store", str(tmp_path), "--source", "fake", "verify")
     assert code == 1 and "FAILED fake" in out
 
 
 def test_horizon_says_so_when_a_source_declares_one(capsys, tmp_path):
-    history.register("fake", FakeHistory(earliest=D(2024, 1, 1)), first=True)
+    install(FakeHistory(earliest=D(2024, 1, 1)))
     code, out = run(capsys, "--store", str(tmp_path), "--source", "fake", "horizon")
     assert code == 0 and "2024-01-01" in out
 

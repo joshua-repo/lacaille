@@ -22,7 +22,7 @@ from antlia import history
 from antlia.history import integrity, ledger, store
 from antlia.history.types import EQUITY_EOD, Window
 
-from .fakes import FakeHistory
+from .fakes import FakeHistory, install
 from .test_recorder import gateway  # noqa: F401 - the fixture
 
 D = dt.date
@@ -34,7 +34,7 @@ LONG_AGO = dt.datetime(2000, 1, 1, tzinfo=UTC)
 @pytest.fixture
 def src():
     fake = FakeHistory()
-    history.register("fake", fake, first=True)
+    install(fake)
     return fake
 
 

@@ -9,9 +9,9 @@ Order is insertion order and is the **default preference**, which is as much of
 open question 2 (*source precedence*) as is honestly settled: with one source
 registered there is nothing to arbitrate, and the placeholder rule is the one
 `fx` already holds -- **one source answers a read, never two stitched
-together.** When a second source arrives, precedence gets designed properly;
-until then a caller naming `source=` gets exactly that source, and a caller
-naming none gets the first in the chain.
+together.** A caller naming `source=` gets exactly that source; a caller
+naming none gets the one source that serves the table, and when two do,
+`AmbiguousSource` rather than a silent pick.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from pathlib import Path
 
 from antlia.auth.errors import UnknownSource
 from antlia.history.base import HistorySource
+from antlia.history.errors import AmbiguousSource
 from antlia.history.store import root
 
 _BUILTIN: dict[str, str] = {
@@ -65,11 +66,15 @@ def chain() -> list[str]:
 
 
 def default(table: str | None = None) -> str:
-    """The first source in the chain -- or the first that serves `table`.
+    """The first source in the chain -- or the one source that serves `table`.
 
     Sources serve different tables (ThetaData the market tables, FRED the rate
     series), so "the default" is a per-table answer. Asking reads each
     adapter's `tables`, which imports the adapter module but never its SDK.
+
+    **A table served by two or more sources has no default**: `AmbiguousSource`
+    names them, and the caller passes `source=`. Decided 2026-10-16 (open
+    question 2), built 2026-12-16.
     """
     with _lock:
         if not _paths:
@@ -77,9 +82,11 @@ def default(table: str | None = None) -> str:
         names = list(_paths)
     if table is None:
         return names[0]
-    for name in names:
-        if table in get(name).tables:
-            return name
+    serving = [name for name in names if table in get(name).tables]
+    if len(serving) > 1:
+        raise AmbiguousSource(table, serving)
+    if serving:
+        return serving[0]
     raise UnknownSource(f"(none serves {table})", names)
 
 

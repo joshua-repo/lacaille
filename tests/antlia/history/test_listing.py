@@ -16,7 +16,7 @@ from antlia import history
 from antlia.history import integrity, ledger
 from antlia.history.types import Coverage, Window
 
-from .fakes import FakeHistory
+from .fakes import FakeHistory, install
 
 D = dt.date
 WINDOW = ("2026-01-05", "2026-01-09")
@@ -24,7 +24,7 @@ WINDOW = ("2026-01-05", "2026-01-09")
 
 @pytest.fixture
 def warm(tmp_path):
-    history.register("fake", FakeHistory(), first=True)
+    install(FakeHistory())
     history.option_eod("AAPL", *WINDOW, store=tmp_path)
     return tmp_path
 
@@ -52,7 +52,7 @@ def relist(base, when, expirations):
     for f in (base / "ledger").glob("*.parquet"):
         f.unlink()
     ledger.record(base, entries)
-    history.register("fake", FakeHistory(expirations=expirations), first=True)
+    install(FakeHistory(expirations=expirations))
 
 
 def test_a_listing_fetched_after_the_window_vouches_for_it(warm):
@@ -145,5 +145,5 @@ def test_ingests_grows_by_one_per_write(warm):
 
 
 def test_ingests_of_an_empty_store_is_empty(tmp_path):
-    history.register("fake", FakeHistory(), first=True)
+    install(FakeHistory())
     assert history.ingests("equity_eod", "AAPL", store=tmp_path) == []

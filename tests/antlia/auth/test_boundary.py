@@ -124,9 +124,8 @@ def test_a_history_read_of_a_covered_window_never_authenticates():
     out = run(
         "import datetime as dt, tempfile, antlia.auth.pool as pool;"
         "from antlia import history;"
-        "from tests.antlia.history.fakes import FakeHistory;"
-        "src = FakeHistory();"
-        "history.register('fake', src, first=True);"
+        "from tests.antlia.history.fakes import FakeHistory, install;"
+        "src = install(FakeHistory());"
         "root = tempfile.mkdtemp();"
         "history.equity_eod('AAPL', '2026-01-05', '2026-01-09', store=root);"
         "src.calls.clear();"

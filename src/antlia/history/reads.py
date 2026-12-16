@@ -22,6 +22,7 @@ from antlia.history.errors import NotCovered
 from antlia.history.types import (
     DATED,
     LISTED,
+    RECORDED,
     Coverage,
     Frame,
     Holding,
@@ -74,11 +75,54 @@ def _match(symbol: str | Sequence[str], column: str = "symbol") -> tuple[str, li
     return f'"{column}" IN ({", ".join("?" for _ in names)})', names
 
 
-def _as_frame(data: Any, frame: Frame) -> Any:
+#: The keys of the provenance every read result carries, as Arrow schema
+#: metadata (bytes, like all Arrow metadata). One value per read, so not a
+#: column: which table, which source answered, how it arrived, and the
+#: `as_of` and `latest` it was read with.
+PROVENANCE_KEYS = (
+    "antlia.table",
+    "antlia.source",
+    "antlia.origin",
+    "antlia.as_of",
+    "antlia.latest",
+)
+
+
+def provenance(
+    table: str, source: str, *, as_of: dt.datetime | None, latest: bool
+) -> dict[str, str]:
+    """What a read result says about itself. `origin` is `recorded` or `fetched`."""
+    return {
+        "antlia.table": table,
+        "antlia.source": source,
+        "antlia.origin": "recorded" if table in RECORDED else "fetched",
+        "antlia.as_of": as_of.isoformat() if as_of is not None else "",
+        "antlia.latest": "true" if latest else "false",
+    }
+
+
+def _stamped(data: Any, about: dict[str, str]) -> Any:
+    """`data` with `about` merged into its schema metadata."""
+    merged = {**(data.schema.metadata or {}), **{k.encode(): v.encode() for k, v in about.items()}}
+    return data.replace_schema_metadata(merged)
+
+
+def _as_frame(data: Any, frame: Frame, about: dict[str, str] | None = None) -> Any:
+    """The result in the caller's dataframe library, carrying its provenance.
+
+    Arrow keeps `about` in the schema metadata; pandas in `DataFrame.attrs`
+    under `"antlia"`. polars has no slot for it, so a polars caller that
+    needs to know the source asks for arrow.
+    """
+    if about is not None:
+        data = _stamped(data, about)
     if frame == "arrow":
         return data
     if frame == "pandas":
-        return data.to_pandas()
+        out = data.to_pandas()
+        if about is not None:
+            out.attrs["antlia"] = dict(about)
+        return out
     if frame == "polars":
         import polars
 
@@ -143,7 +187,7 @@ def _read(
             )
 
     data = _held(base, src, spec, span, predicate, names, where, params, latest, as_of)
-    return _as_frame(data, frame)
+    return _as_frame(data, frame, provenance(spec.name, src.name, as_of=as_of, latest=latest))
 
 
 def _held(
@@ -492,7 +536,7 @@ def option_quotes(
         latest=latest,
         as_of=as_of,
     )
-    return _as_frame(data, frame)
+    return _as_frame(data, frame, provenance(spec.name, src.name, as_of=as_of, latest=latest))
 
 
 def coverage(
@@ -634,7 +678,7 @@ def browse(
     data = data.sort_by(order)
     if limit is not None:
         data = data.slice(0, limit)
-    return _as_frame(data, frame)
+    return _as_frame(data, frame, provenance(spec.name, src.name, as_of=as_of, latest=latest))
 
 
 def spending(source: str, *, store: str | Path | None = None) -> tuple[float | None, float]:

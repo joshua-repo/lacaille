@@ -10,7 +10,7 @@ import pytest
 from antlia import history
 from antlia.history.errors import NotCovered
 
-from .fakes import EXPIRATIONS, FakeHistory
+from .fakes import EXPIRATIONS, FakeHistory, install
 
 D = dt.date
 JAN = ("2026-01-05", "2026-01-16")
@@ -19,7 +19,7 @@ JAN = ("2026-01-05", "2026-01-16")
 @pytest.fixture
 def fake(tmp_path):
     src = FakeHistory()
-    history.register("fake", src, first=True)
+    install(src)
     return src
 
 
@@ -116,7 +116,7 @@ def test_dte_filters_rows_and_shapes_the_plan(fake, tmp_path):
 
 def test_coverage_separates_missing_from_denied(tmp_path):
     src = FakeHistory(earliest=D(2026, 1, 10))
-    history.register("fake", src, first=True)
+    install(src)
     history.equity_eod("AAPL", "2026-01-12", "2026-01-16", store=tmp_path)
 
     covered = history.coverage("equity_eod", "AAPL", "2026-01-12", "2026-01-16", store=tmp_path)
@@ -144,7 +144,7 @@ def test_symbols_lists_what_has_been_asked_about(fake, tmp_path):
 
 def test_a_covered_window_is_never_refetched_without_asking(fake, tmp_path):
     history.equity_eod("AAPL", "2026-01-05", "2026-01-06", store=tmp_path)
-    history.register("fake", FakeHistory(close=9.9), first=True)
+    install(FakeHistory(close=9.9))
     report = history.fill("equity_eod", "AAPL", "2026-01-05", "2026-01-06", store=tmp_path)
     assert report.calls == 0
 
@@ -152,7 +152,7 @@ def test_a_covered_window_is_never_refetched_without_asking(fake, tmp_path):
 def test_refresh_appends_a_restatement_and_latest_picks_it(fake, tmp_path):
     span = ("2026-01-05", "2026-01-06")
     history.equity_eod("AAPL", *span, store=tmp_path)
-    history.register("fake", FakeHistory(close=9.9), first=True)
+    install(FakeHistory(close=9.9))
     # Without `refresh` the ledger covers this and nothing happens -- which is
     # what made the whole restatement design unreachable before it existed.
     history.fill("equity_eod", "AAPL", *span, store=tmp_path, refresh=True)
@@ -171,7 +171,7 @@ def test_as_of_reads_what_the_source_said_at_a_past_moment(fake, tmp_path):
     first = history.equity_eod("AAPL", *span, store=tmp_path, fetch=False)
     cutoff = max(first.column("ingested_at").to_pylist())
 
-    history.register("fake", FakeHistory(close=9.9), first=True)
+    install(FakeHistory(close=9.9))
     history.fill("equity_eod", "AAPL", *span, store=tmp_path, refresh=True)
 
     assert history.equity_eod("AAPL", *span, store=tmp_path, fetch=False).column(
@@ -246,7 +246,7 @@ def test_an_unpublished_session_is_missing_not_complete(tmp_path):
     # Before the close, a window ending today must not read as complete: the
     # planner will not ask for today yet, and that is not the same as holding it.
     src = FakeHistory(published=D(2026, 1, 14))
-    history.register("fake", src, first=True)
+    install(src)
     history.equity_eod("AAPL", *JAN, store=tmp_path)
     covered = history.coverage("equity_eod", "AAPL", *JAN, store=tmp_path)
     assert [str(w) for w in covered.missing] == ["2026-01-15 .. 2026-01-16"]
