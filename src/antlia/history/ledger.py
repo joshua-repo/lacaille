@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import datetime as dt
 import itertools
+import json
 import os
 import threading
 from collections.abc import Iterable, Sequence
@@ -147,6 +148,29 @@ def _query(base: Path, sql: str, params: Sequence[object]) -> list[tuple[Any, ..
         return con.execute(sql, [str(directory / "*.parquet"), *params]).fetchall()
     finally:
         con.close()
+
+
+def spent(base: Path, source: str) -> float:
+    """Dollars the store has been billed at `source`, summed over the ledger.
+
+    A priced source writes `{"cost_usd": ...}` into an entry's `detail`; any
+    other detail (a refusal's text, nothing at all) counts as zero. This is
+    the "already billed" half of the cumulative budget.
+    """
+    rows = _query(
+        base,
+        "SELECT detail FROM read_parquet(?) WHERE source = ? AND detail LIKE '{%'",
+        [source],
+    )
+    total = 0.0
+    for (detail,) in rows:
+        try:
+            value = json.loads(detail).get("cost_usd")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(value, int | float):
+            total += float(value)
+    return total
 
 
 def windows(

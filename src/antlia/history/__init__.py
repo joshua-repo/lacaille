@@ -43,7 +43,14 @@ from __future__ import annotations
 
 from antlia.history import types
 from antlia.history.base import HistorySource, Scope
-from antlia.history.errors import HistoryError, IngestFailed, NotCovered, NotEntitled
+from antlia.history.errors import (
+    CostNotConfirmed,
+    HistoryError,
+    IngestFailed,
+    NotCovered,
+    NotEntitled,
+    OverBudget,
+)
 from antlia.history.ingest import Plan, Report
 from antlia.history.listing import TTL as EXPIRATIONS_TTL
 from antlia.history.listing import expirations
@@ -60,6 +67,7 @@ from antlia.history.reads import (
     option_quotes,
     rate_daily,
     recordings,
+    spending,
     splits,
     symbols,
 )
@@ -78,12 +86,14 @@ __all__ = [
     "ENV_FETCH",
     "EXPIRATIONS_TTL",
     "PUT",
+    "CostNotConfirmed",
     "Coverage",
     "HistoryError",
     "HistorySource",
     "IngestFailed",
     "NotCovered",
     "NotEntitled",
+    "OverBudget",
     "Plan",
     "Report",
     "Scope",
@@ -109,6 +119,7 @@ __all__ = [
     "recordings",
     "register",
     "source",
+    "spending",
     "splits",
     "symbols",
     "types",

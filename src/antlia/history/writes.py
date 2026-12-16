@@ -41,6 +41,7 @@ def fill(
     workers: int = 1,
     refresh: bool = False,
     progress: Any = None,
+    confirm_cost: float | None = None,
     **options: Any,
 ) -> Report:
     """Fetch and store whatever the window is missing. **The only write path.**
@@ -63,6 +64,9 @@ def fill(
     else in this layer subtracts what is already settled, so without it a key
     can never have a second version and `latest=`/`as_of=` have nothing to
     choose between.
+
+    `confirm_cost` is the plan's estimate in dollars, required to the cent by
+    a priced source (`ingest.guard`); a free source ignores it.
     """
     spec = spec_for(table_name)
     base, src = registry.bind(source, store, table_name)
@@ -84,6 +88,7 @@ def fill(
             workers=workers,
             refresh=refresh,
             progress=progress,
+            confirm_cost=confirm_cost,
             **(scoped or {}),
         )
     except Exception as exc:
@@ -103,6 +108,7 @@ def fill(
                 "empty": report.empty,
                 "denied": report.denied,
                 "seconds": round(report.seconds, 3),
+                "confirmed_usd": confirm_cost,
             },
         },
     )

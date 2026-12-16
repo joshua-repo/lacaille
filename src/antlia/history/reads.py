@@ -47,6 +47,17 @@ def default_fetch() -> bool:
     return raw.strip().lower() not in {"0", "false", "no", "off", ""}
 
 
+def _priced_fix(src: Any, table: str, symbol: str, missing: list[Window]) -> str | None:
+    """The hint for a priced source: plan it, then fill with the confirmed cost."""
+    if not src.priced or not missing:
+        return None
+    span = f"--start {missing[0].start} --end {missing[-1].end}"
+    return (
+        f"antlia history --source {src.name} plan {table} {symbol} {span}, "
+        f"then the same with fill and --confirm-cost <the plan's estimate>"
+    )
+
+
 def _match(symbol: str | Sequence[str], column: str = "symbol") -> tuple[str, list[str]]:
     """A `symbol` predicate for one name or several, and the names it binds.
 
@@ -108,6 +119,10 @@ def _read(
 
     if fetch is None:
         fetch = default_fetch()
+    if src.priced:
+        # A read never spends money: a priced source is filled by an explicit,
+        # confirmed `fill`, and a read of what it has not filled says so.
+        fetch = False
 
     for name in names:
         # Per symbol, because the expiration listing is per symbol: planning a
@@ -122,7 +137,10 @@ def _read(
         if intent.requests:
             # The first uncovered symbol names itself and the command that
             # fixes it. Naming all of them would produce a hint you cannot run.
-            raise NotCovered(spec.name, name, merge(r.window for r in intent.requests), src.name)
+            missing = merge(r.window for r in intent.requests)
+            raise NotCovered(
+                spec.name, name, missing, src.name, fix=_priced_fix(src, spec.name, name, missing)
+            )
 
     data = _held(base, src, spec, span, predicate, names, where, params, latest, as_of)
     return _as_frame(data, frame)
@@ -617,6 +635,18 @@ def browse(
     if limit is not None:
         data = data.slice(0, limit)
     return _as_frame(data, frame)
+
+
+def spending(source: str, *, store: str | Path | None = None) -> tuple[float | None, float]:
+    """`(budget, billed)` in dollars at a priced source: the cap and what is spent.
+
+    Metadata from the ledger and the source's own settings; reads no `raw/`
+    file and opens no session. A free source answers `(None, 0.0)`.
+    """
+    base, src = registry.bind(source, store)
+    if not src.priced:
+        return (None, 0.0)
+    return (src.budget(), ledger.spent(base, src.name))
 
 
 def holdings(*, store: str | Path | None = None) -> list[Holding]:

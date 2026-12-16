@@ -78,8 +78,60 @@ class IngestFailed(HistoryError):
         self.source = source
 
 
+class CostNotConfirmed(HistoryError):
+    """A fill would spend money, and the caller has not confirmed the amount.
+
+    The amount to confirm is the plan's own estimate for exactly the requests
+    about to be made, to the cent. A plan that changed after it was priced
+    (a wider window, a new universe) has a different total, so a stale
+    confirmation fails here rather than paying for something nobody saw.
+    """
+
+    def __init__(self, source: str, estimate: float, given: float | None) -> None:
+        said = "none was given" if given is None else f"${given:,.2f} was given"
+        super().__init__(
+            f"{source}: this fill would cost an estimated ${estimate:,.2f}, and {said}. "
+            "Run `antlia history plan` first, then fill with "
+            f"--confirm-cost {estimate:.2f}"
+        )
+        self.source = source
+        self.estimate = estimate
+        self.given = given
+
+
+class OverBudget(HistoryError):
+    """A fill would take total spending at a source past its budget.
+
+    The budget is cumulative: what the store has already been billed there,
+    plus this plan's estimate. No budget set means no spending at all. A plan
+    over budget is refused whole -- never trimmed to fit.
+    """
+
+    def __init__(self, source: str, budget: float | None, spent: float, estimate: float) -> None:
+        if budget is None:
+            detail = f"no budget is set ([{source}] budget_usd), so nothing may be spent"
+        else:
+            over = spent + estimate - budget
+            detail = (
+                f"budget ${budget:,.2f}, already billed ${spent:,.2f}, this plan "
+                f"${estimate:,.2f}: ${over:,.2f} over"
+            )
+        super().__init__(f"{source}: refused, {detail}")
+        self.source = source
+        self.budget = budget
+        self.spent = spent
+        self.estimate = estimate
+
+
 # `NotEntitled` is not a `HistoryError` by inheritance -- it is a connection
 # fact, and duplicating the base would make `except HistoryError` catch a
 # credential problem. Registered here so `except (HistoryError, NotEntitled)`
 # is never the thing a reader has to remember.
-__all__ = ["HistoryError", "NotCovered", "NotEntitled", "IngestFailed"]
+__all__ = [
+    "CostNotConfirmed",
+    "HistoryError",
+    "IngestFailed",
+    "NotCovered",
+    "NotEntitled",
+    "OverBudget",
+]

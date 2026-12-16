@@ -14,7 +14,13 @@
     antlia history recordings SPY              # every attempt, holes included
 
 `plan` is the one to run first on a metered key: it prints how many vendor
-requests a `fill` would make, and costs none of them.
+requests a `fill` would make, and costs none of them. Against a source that
+bills per request it also prints the estimate, and `fill` then needs that
+estimate back, to the cent, and a budget that covers it:
+
+    antlia history --source databento plan option_trade_quote SYMBOL --start ... --end ...
+    antlia history --source databento fill option_trade_quote SYMBOL --start ... --end ... \
+        --confirm-cost 3.17
 
 **There is no `__main__.py`.** This is one subcommand of the `antlia` console
 script (`antlia/cli.py`), so the command lives in one place instead of being
@@ -78,6 +84,13 @@ def refresh(parser: argparse.ArgumentParser) -> None:
 
 def spend(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--limit", type=int, default=None, help="cap the vendor requests")
+    parser.add_argument(
+        "--confirm-cost",
+        type=float,
+        default=None,
+        metavar="DOLLARS",
+        help="a priced source's estimate from `plan`, to the cent; required to spend",
+    )
     parser.add_argument(
         "--workers",
         type=int,
@@ -234,6 +247,12 @@ def plan(args: argparse.Namespace) -> int:
         if args.verbose:
             for request in intent.requests:
                 print(f"  {request}")
+        if intent.cost is not None:
+            budget, billed = history.spending(intent.source, store=args.store)
+            cap = "none set: nothing may be spent" if budget is None else f"${budget:,.2f}"
+            print(f"  budget {cap}; already billed ${billed:,.2f}")
+            if intent.requests:
+                print(f"  to run it: fill ... --confirm-cost {intent.cost:.2f}")
     return 0
 
 
@@ -255,6 +274,7 @@ def fill(args: argparse.Namespace) -> int:
                 workers=args.workers,
                 refresh=args.refresh,
                 progress=progress,
+                confirm_cost=args.confirm_cost,
                 **_plan_kwargs(args),
             )
         )

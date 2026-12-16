@@ -86,6 +86,23 @@ class HistorySource(abc.ABC):
     #: exceeding it fails the request rather than queueing it, so the ingest
     #: driver clamps to it and a caller may ask for more without knowing.
     max_workers: int | None = None
+    #: Whether a request costs money. A priced source is never fetched by a
+    #: read (only by `fill`), and every fill against it needs a budget and a
+    #: confirmed estimate -- the guard in `ingest.run`, so it holds for the
+    #: CLI, a script and a job runner alike.
+    priced: bool = False
+
+    def cost(self, table: str, symbol: str, window: Window, scope: Scope) -> float:
+        """The estimated price of one request, in US dollars. Free unless priced.
+
+        Must not spend: a priced source answers from the vendor's own free
+        estimate. Called once per request when a plan is built.
+        """
+        return 0.0
+
+    def budget(self) -> float | None:
+        """The most this store may ever spend at this source. None: nothing."""
+        return None
 
     def earliest(self, table: str) -> dt.date | None:
         """Oldest date this plan may ask for, or None for no known limit.
@@ -116,7 +133,9 @@ class HistorySource(abc.ABC):
         """The units of work covering `window`, in the order to fetch them."""
 
     @abc.abstractmethod
-    def fetch(self, table: str, symbol: str, window: Window, scope: Scope) -> pa.Table | None:
+    def fetch(
+        self, table: str, symbol: str, window: Window, scope: Scope
+    ) -> pa.Table | Fetched | None:
         """One unit of work, as the vendor returned it.
 
         **Vendor-native.** No renaming, no unit conversion, no dropped columns,
@@ -149,6 +168,20 @@ class HistorySource(abc.ABC):
             return importlib.import_module(module)
         except ImportError as exc:
             raise MissingExtra(self.name, self.extra or self.name, self.package or module) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class Fetched:
+    """A fetch's frame plus what it cost to get, for the ledger.
+
+    A source with nothing to say returns the frame (or None) alone. A priced
+    source returns this, and `detail` lands in the ledger entry as JSON --
+    for Databento the job id, the estimate and the billed amount (`cost_usd`,
+    which is what the cumulative budget sums).
+    """
+
+    table: pa.Table | None
+    detail: dict[str, Any]
 
 
 def context(frame: pa.Table, **columns: Any) -> pa.Table:

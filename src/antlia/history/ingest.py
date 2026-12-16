@@ -23,6 +23,14 @@ metered plan than it does anywhere else:
    largest saving available, and it is free.
 5. **Split by the vendor's span cap**, exactly, because one day over fails
    the request rather than trimming it.
+6. **Price it**, when the source charges: each request carries the
+   vendor's own estimate, and the plan its total.
+
+**A priced source is guarded here, not in the CLI.** `run` refuses before
+the first request unless the store has a budget for that source, what it has
+already been billed plus this plan's estimate fits inside it, and the caller
+confirmed the estimate to the cent. Reads never get this far: they do not
+fetch from a priced source at all (`reads._read`).
 
 Progress is written to the ledger as it goes, in batches, so an interrupted
 run keeps everything it had already paid for.
@@ -31,6 +39,7 @@ run keeps everything it had already paid for.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import threading
 import time
 from collections import deque
@@ -42,8 +51,8 @@ from typing import Any
 
 from antlia import auth
 from antlia.history import ledger, store
-from antlia.history.base import HistorySource, Scope
-from antlia.history.errors import NotEntitled
+from antlia.history.base import Fetched, HistorySource, Scope
+from antlia.history.errors import CostNotConfirmed, NotEntitled, OverBudget
 from antlia.history.types import TableSpec, Window, subtract
 
 #: Ledger rows buffered before a flush, so an 800-expiration warm-up does not
@@ -65,9 +74,12 @@ class Request:
 
     scope: Scope
     window: Window
+    #: The vendor's estimate in dollars, for a priced source; None when free.
+    cost: float | None = None
 
     def __str__(self) -> str:
-        return f"{self.scope.key or '-'} {self.window}"
+        priced = f" ${self.cost:,.2f}" if self.cost is not None else ""
+        return f"{self.scope.key or '-'} {self.window}{priced}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,8 +103,15 @@ class Plan:
     def calls(self) -> int:
         return len(self.requests)
 
+    @property
+    def cost(self) -> float | None:
+        """The estimated total in dollars, or None for a free source."""
+        return estimate(self.requests)
+
     def __str__(self) -> str:
         head = f"{self.symbol} {self.table} via {self.source}: {self.calls} requests"
+        if self.cost is not None:
+            head += f", estimated ${self.cost:,.2f}"
         if self.beyond_horizon:
             head += f"; {self.beyond_horizon} is before the plan's horizon"
         if self.unpublished:
@@ -176,9 +195,37 @@ def plan(
         for gap in subtract(span, known):
             cap = src.max_span_days
             for chunk in gap.chunks(cap) if cap else [gap]:
-                requests.append(Request(scope, chunk))
+                price = src.cost(spec.name, symbol, chunk, scope) if src.priced else None
+                requests.append(Request(scope, chunk, price))
 
     return Plan(spec.name, symbol, src.name, window, eligible, tuple(requests), beyond, unpublished)
+
+
+def estimate(requests: Sequence[Request]) -> float | None:
+    """The summed estimate of `requests`, or None when none is priced."""
+    priced = [r.cost for r in requests if r.cost is not None]
+    if not priced:
+        return None
+    return round(sum(priced), 2)
+
+
+def guard(
+    base: Path, src: HistorySource, requests: Sequence[Request], confirm_cost: float | None
+) -> None:
+    """Refuse a priced run that is over budget or unconfirmed. Spends nothing.
+
+    Budget before confirmation, so a plan that could never run says so even
+    when the caller has typed the right number.
+    """
+    if not src.priced or not requests:
+        return
+    total = estimate(requests) or 0.0
+    budget = src.budget()
+    already = ledger.spent(base, src.name)
+    if budget is None or already + total > budget + 0.005:
+        raise OverBudget(src.name, budget, already, total)
+    if confirm_cost is None or round(confirm_cost, 2) != total:
+        raise CostNotConfirmed(src.name, total, confirm_cost)
 
 
 def concurrency(src: HistorySource, workers: int) -> int:
@@ -217,6 +264,7 @@ def run(
     limit: int | None = None,
     workers: int = 1,
     refresh: bool = False,
+    confirm_cost: float | None = None,
     **options: Any,
 ) -> Report:
     """Execute the plan. Returns what it did, whether or not everything worked.
@@ -235,6 +283,9 @@ def run(
 
     `refresh=True` re-fetches the window even where the ledger settles it,
     appending a new version instead of editing the old one.
+
+    `confirm_cost` is required against a priced source: the estimate of the
+    requests about to be made (after `limit`), to the cent. See `guard`.
     """
     intent = plan(base, src, spec, symbol, window, refresh=refresh, **options)
     report = Report(spec.name, symbol, src.name, window)
@@ -243,13 +294,14 @@ def run(
     date_expression = src.projection(spec.name).get("date")
 
     requests = intent.requests[:limit] if limit is not None else intent.requests
+    guard(base, src, requests, confirm_cost)
     flushed = time.monotonic()
-    guard = threading.Lock()
+    lock = threading.Lock()
 
     def landed(request: Request, entry: ledger.Entry) -> None:
         """One finished request, accounted for. Serialised across workers."""
         nonlocal pending, flushed
-        with guard:
+        with lock:
             report.calls += 1
             report.rows += entry.rows
             report.empty += entry.status == ledger.EMPTY
@@ -324,8 +376,9 @@ def _one(
     date_expression: str | None,
 ) -> ledger.Entry:
     """One vendor call, written and recorded. Never raises for a vendor refusal."""
+    detail = ""
     try:
-        frame = src.fetch(spec.name, symbol, request.window, request.scope)
+        answer = src.fetch(spec.name, symbol, request.window, request.scope)
     except NotEntitled as exc:
         # Permanent. Recorded so this window is never paid for again, and kept
         # out of `covered` so nothing claims the data is held.
@@ -339,11 +392,23 @@ def _one(
             ledger.DENIED,
             str(exc),
         )
+    if isinstance(answer, Fetched):
+        frame = answer.table
+        detail = json.dumps(answer.detail, sort_keys=True)
+    else:
+        frame = answer
     if frame is None or frame.num_rows == 0:
         # The vendor answered and had nothing: a holiday, or a contract that
         # never traded. Settled, and never asked for again.
         return ledger.Entry(
-            src.name, spec.name, symbol, request.scope.key, request.window, 0, ledger.EMPTY
+            src.name,
+            spec.name,
+            symbol,
+            request.scope.key,
+            request.window,
+            0,
+            ledger.EMPTY,
+            detail,
         )
     written = store.write(base, src.name, spec, frame, date_expression)
     return ledger.Entry(
@@ -354,5 +419,6 @@ def _one(
         request.window,
         written.rows,
         ledger.OK,
+        detail,
         write_id=written.write_id,
     )
