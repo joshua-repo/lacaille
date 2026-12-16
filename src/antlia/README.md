@@ -273,11 +273,12 @@ So: **restating a broker's own account totals uses that broker's own rate;
 combining across brokers, or converting anything that is not an account, uses
 `fx`.** To compare them, `RateTable.inverse()` is deliberately in the broker's
 orientation — units of base per 1 unit of the currency, which is how
-IBKR reports it:
+IBKR reports it. antlia reads no account, so the broker's figure is one you
+bring:
 
 ```python
 table.inverse("JPY")  # 0.006248 -- the market
-# 0.006247 -- what IBKR valued the account with
+# set it beside the rate your broker's statement shows for JPY, in the same orientation
 ```
 
 Comparing across orientations instead is wrong by a factor of 25,000 and looks
@@ -295,7 +296,8 @@ snap.table  # antlia.schema.OPTION_QUOTE columns, one row per contract
 snap.received_at  # when the answer arrived; each row's `stamp` is the quote's own time
 history.record(snap)  # keep it -- reading never stores anything
 history.option_quotes("AAPL", "2026-10-01", "2026-10-31")  # every recording, read back
-history.option_quotes("AAPL", "2026-10-01", "2026-10-31", snapshot_at=snap.snapshot_at)  # just this one
+# just this one:
+history.option_quotes("AAPL", "2026-10-01", "2026-10-31", snapshot_at=snap.snapshot_at)
 ```
 
 The rows carry the same identity columns as `history.option_eod`
@@ -367,12 +369,17 @@ history.dividends("AAPL", "2020-01-01", "2026-10-16")
 history.earnings("NVDA", "2020-01-01", "2026-10-16")
 ```
 
-Naming no source reaches the first one that serves the table: ThetaData for
+Naming no source reaches the one source that serves the table: ThetaData for
 `equity_eod` and `option_eod`, FRED for `rate_daily`, Yahoo for `split`,
-`dividend` and `earnings`.
+`dividend` and `earnings`, Databento for the option tick tables. **A table two
+sources serve has no default**: the read raises `AmbiguousSource`, naming them,
+until you pass `source=` (`--source` on the command line). Nobody wins silently.
 
 Reads return a **`pyarrow.Table`**; `frame="pandas"` or `frame="polars"`
-converts, and imports that library only when you ask for it.
+converts, and imports that library only when you ask for it. Every read says
+where it came from, in the Arrow schema metadata (`antlia.table`,
+`antlia.source`, `antlia.origin` -- `fetched` or `recorded` -- `antlia.as_of`,
+`antlia.latest`; pandas carries the same in `attrs["antlia"]`).
 
 ```bash
 antlia history                                    # what is held
@@ -645,6 +652,65 @@ delisted one, or Yahoo refusing all look like "no events", so an empty answer is
 only recorded once Yahoo is shown to be answering for that symbol. A delisted
 symbol therefore fails, saying so.
 
+### Databento, for option ticks -- and it costs money
+
+Four tables come from Databento's OPRA dataset (`OPRA.PILLAR`), with the
+`databento` extra and a key under `[databento] api_key` in
+`~/.antlia/credentials.toml`:
+
+| table | what a row is |
+|---|---|
+| `option_contract` | a contract listed on a session (OCC symbol, multiplier, tick size, venue) |
+| `option_trade_quote` | a trade, with the NBBO at that moment |
+| `option_quote_tick` | a change of the NBBO |
+| `option_quote_1s` | the NBBO once a second, as Databento samples it |
+
+**Every request is billed by Databento**, so this source works differently from
+the others:
+
+- **A read never fetches from it.** `history.option_trade_quote(...)` over a
+  day the store does not hold raises `NotCovered`, naming the command that
+  fills it. A fill is always a deliberate step.
+- **`plan` prices the fill** with Databento's own free estimate, per request
+  and in total, and prints the budget and what has been billed so far.
+- **`fill` needs the estimate back** (`--confirm-cost`, to the cent) and a
+  budget that covers it: `[databento] budget_usd`, the most this store may
+  ever spend there, counted from what the ledger has recorded as billed. **No
+  budget means no spending**, not "unlimited".
+- **One request is one batch job**, written down the moment it is submitted
+  and never submitted twice: a fill that dies after paying re-downloads the
+  job (free for 30 days) instead of paying again. The files stay as delivered
+  under `<store>/vendor/databento/<job_id>/`.
+
+```bash
+antlia history --source databento plan option_contract SYMBOL --start ... --end ...
+antlia history --source databento fill option_contract SYMBOL --start ... --end ... --confirm-cost X.XX
+antlia history plan option_trade_quote SYMBOL --start ... --end ... --max-dte 60 --band 0.15
+```
+
+**A tick table is filled for a universe, not a whole chain**: on each session,
+the contracts listed that day (`option_contract`) with at most `--max-dte`
+days to expiry and a strike within `--band` of the previous session's close
+(`equity_eod`). Both must already be held; `plan` says which is not. The
+universe is part of what the ledger records, so a wider one on the same day is
+a new fill, and a read names the universe it wants (`max_dte=`, `band=`) to be
+told whether it is covered.
+
+What the rows say: identity comes from the OCC symbol, `symbol` is the
+underlying you asked for, and `root` is the OCC root (different on an adjusted
+contract). `ts` is the event time and `ts_ns` the same in nanoseconds, exact; a
+row's `date` is its New York date. Venues are MIC codes. A side with no quote
+is NULL, never a sentinel. There is no aggressor side (OPRA sends none) and no
+sale-condition column. Packet-capture data starts on 2023-03-28.
+
+A tick table **restates per fill, not per row**: a newer fill of the same day
+and universe replaces the older one whole, because two ticks may share a
+timestamp and both be real. `as_of` and `latest=False` work as everywhere else.
+
+Data bought from Databento is licensed for the buyer's internal use, and its
+terms reach information derived from the data. Read them before showing
+results to anyone outside.
+
 ### What this data is, and is not
 
 Measured, not assumed. Read this before a backtest believes anything.
@@ -659,11 +725,12 @@ NVDA  2024-06-10  close  121.79
 ```
 
 Unadjusted is the *right* thing for `raw/` and often the right thing for
-options work, because the contract terms were adjusted too. But **antlia
-currently ships no corporate-actions table and issues no warning**, and
-ThetaData 1.0.x has no endpoint for one (66 methods, none of them splits or
-dividends). Until that gap is filled, a naive return series over any symbol
-that split in the window is wrong and nothing will tell you.
+options work, because the contract terms were adjusted too. ThetaData 1.0.x
+has no corporate-actions endpoint (66 methods, none of them splits or
+dividends), so splits come from Yahoo, in the `split` table above. **antlia
+adjusts nothing and warns about nothing**: a return series over a symbol that
+split in the window is wrong unless the consumer reads `split` and acts on it.
+Fill it once per symbol: `antlia history fill split SYMBOL --start ... --end ...`.
 
 **The closing quote is a post-close snapshot.** `stamp` lands at 17:15–17:18
 New York, about 75 minutes after the equity-option close. The quotes are
@@ -681,8 +748,9 @@ Of 4,254 chain rows, 1,161 had a zero bid and 1,931 no volume at all — normal
 for a full chain, and exactly the judgement call antlia leaves to you. **Zero
 rows were crossed**, so the data is clean in the way that matters.
 
-**Not available on the free plan**: open interest, vendor greeks and implied
-volatility, anything intraday. No open interest means liquidity can only be
+**Not available on ThetaData's free plan**: open interest, vendor greeks and
+implied volatility, anything intraday (option ticks come from Databento, below,
+and cost money). No open interest means liquidity can only be
 filtered on same-day volume, which is not the same question. No greeks means
 antlia alone cannot serve an IV strategy — and antlia may not compute them
 (that is a feature definition, and out of bounds here).
@@ -715,6 +783,13 @@ scopes, how to fetch one scope (returning **the vendor's frame, unmodified**),
 and a `{canonical column: SQL expression}` projection. The reader, the cache,
 the coverage ledger and every consumer stay exactly as they are — no consumer
 can tell which vendor answered.
+
+Each new `(source, table)` adds a small vendor-native fixture to
+`tests/antlia/history/contract.py`. The source contract test fails for any
+pair without one, and holds every projection to the table's declared columns
+and types, the New York session date, and NULL for a missing value. A source
+that bills per request sets `priced = True` and answers `cost()` from the
+vendor's free estimate; the spending guard does the rest.
 
 ## `antlia.gateway`
 
@@ -877,7 +952,7 @@ Three things to know before wiring it in:
   `antlia[yfinance]` upgrades the primary source from a daily fixing to a market
   rate.
 - **`history` needs `antlia[store]`** for DuckDB and pyarrow, plus the extra for
-  whichever vendor fills it (`antlia[store,thetadata]`). Reading a warmed store
+  whichever vendor fills it (`antlia[store,thetadata]`, `antlia[store,databento]`). Reading a warmed store
   needs no vendor extra at all — a machine that only runs backtests never has to
   install the SDK.
 - **`gateway` needs no extra either**, deliberately: it answers "is the gateway
@@ -886,10 +961,13 @@ Three things to know before wiring it in:
 
 ## Development
 
+antlia lives in the `lacaille` monorepo, which has one environment. From the
+repo root:
+
 ```bash
-uv sync --extra dev --extra store
-uv run pytest
-uv run ruff check . && uv run ruff format --check . && uv run mypy
+uv sync --all-extras        # a bare `uv sync` uninstalls every vendor extra
+uv run pytest tests/antlia
+uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports
 ```
 
 Python 3.12+. The core has no required dependencies — a consumer that wants only
