@@ -72,6 +72,13 @@ def shape(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--expiration", action="append", help="repeatable; limits the plan")
     parser.add_argument("--max-dte", type=int, default=None)
     parser.add_argument("--min-dte", type=int, default=None)
+    parser.add_argument(
+        "--band",
+        type=float,
+        default=None,
+        metavar="FRACTION",
+        help="tick tables: strikes within this fraction of the previous close (0.15)",
+    )
 
 
 def refresh(parser: argparse.ArgumentParser) -> None:
@@ -159,7 +166,7 @@ def _human(size: float) -> str:
 def _plan_kwargs(args: argparse.Namespace) -> dict[str, Any]:
     """The plan-shaping options, for the commands that take `shape`."""
     out: dict[str, Any] = {"source": args.source, "store": args.store}
-    for flag in ("max_dte", "min_dte"):
+    for flag in ("max_dte", "min_dte", "band"):
         if getattr(args, flag, None) is not None:
             out[flag] = getattr(args, flag)
     if getattr(args, "expiration", None):

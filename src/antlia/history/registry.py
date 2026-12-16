@@ -30,6 +30,7 @@ _BUILTIN: dict[str, str] = {
     "fred": "antlia.history.fred:FredHistory",
     "yfinance": "antlia.history.yfinance:YFinanceHistory",
     "ibkr": "antlia.history.recorded:IBKR",
+    "databento": "antlia.history.databento:DatabentoHistory",
 }
 
 _paths: dict[str, str] = dict(_BUILTIN)

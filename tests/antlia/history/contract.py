@@ -228,6 +228,117 @@ def ibkr_option_quote() -> Fixture:
 
 
 #: (source, table) -> fixture builder.
+def _databento(
+    schema: str, records: list[Any], *, session: str | None = None, **kw: Any
+) -> pa.Table:
+    """A DBN file as the job delivers it, decoded by the adapter itself."""
+    import tempfile
+    from pathlib import Path
+
+    from antlia.history.databento import decode
+
+    from . import dbn
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = dbn.write(Path(folder) / f"job.{schema}.dbn.zst", schema, records, **kw)
+        reader = decode(
+            [path], symbol="XYZ", scope=kw.pop("scope", "dte60-k15:00000000"), session=session
+        )
+        assert reader is not None
+        return reader.read_all()
+
+
+#: A contract with a fractional strike, listed on the late session.
+_OCC_CALL = "XYZ   260320C00105500"
+_OCC_PUT = "XYZ   260320P00110000"
+
+
+def databento_option_contract() -> Fixture:
+    from . import dbn
+
+    at = dt.datetime.combine(LATE.date(), dt.time(5, 0), UTC)
+    records = [dbn.definition(_OCC_CALL, 101, at), dbn.definition(_OCC_PUT, 102, at, publisher=26)]
+    raw = _databento(
+        "definition",
+        records,
+        session=LATE.date().isoformat(),
+        symbols=["XYZ.OPT"],
+        stype_in="parent",
+        start=at,
+        end=at + dt.timedelta(days=1),
+    )
+    return Fixture(
+        raw,
+        "XYZ",
+        {
+            "date": LATE.date(),
+            "expiration": dt.date(2026, 3, 20),
+            "strike": 105.5,
+            "right": "C",
+            "root": "XYZ",
+            "occ": _OCC_CALL,
+            "multiplier": 100,
+            "tick_size": 0.01,
+            "venue": "OPRA",
+        },
+    )
+
+
+def _tick(schema: str, records: list[Any]) -> pa.Table:
+    start = dt.datetime.combine(LATE.date(), dt.time(), NY)
+    return _databento(
+        schema,
+        records,
+        symbols=[_OCC_CALL, _OCC_PUT],
+        start=start,
+        end=start + dt.timedelta(days=1),
+        mappings={_OCC_CALL: 101, _OCC_PUT: 102},
+    )
+
+
+#: What row 0 of every tick table reads as: the late stamp, exact to the ns.
+_TICK_EXPECT = {
+    "date": LATE.date(),
+    "expiration": dt.date(2026, 3, 20),
+    "strike": 105.5,
+    "right": "C",
+    "root": "XYZ",
+    "scope": "dte60-k15:00000000",
+    "ts": LATE,
+    "ts_ns": int(LATE.timestamp()) * 1_000_000_000,
+    "bid": 1.5,
+    "bid_size": 10,
+    "ask": 1.6,
+    "ask_size": 12,
+    "bid_venue": "XCBO",
+    "ask_venue": "XISX",
+}
+
+
+def databento_option_trade_quote() -> Fixture:
+    from . import dbn
+
+    raw = _tick(
+        "tcbbo",
+        [dbn.trade(101, LATE, 1.55, 3, 1.5, 1.6), dbn.trade(102, LATE, 0.8, 1, 0.75, None)],
+    )
+    return Fixture(raw, "XYZ", {**_TICK_EXPECT, "price": 1.55, "size": 3, "venue": "XISX"})
+
+
+def databento_option_quote_tick() -> Fixture:
+    from . import dbn
+
+    raw = _tick("cmbp-1", [dbn.quote(101, LATE, 1.5, 1.6), dbn.quote(102, LATE, None, 0.9)])
+    return Fixture(raw, "XYZ", _TICK_EXPECT)
+
+
+def databento_option_quote_1s() -> Fixture:
+    from . import dbn
+
+    raw = _tick("cbbo-1s", [dbn.sampled(101, LATE, 1.5, 1.6), dbn.sampled(102, LATE, 0.85, None)])
+    return Fixture(raw, "XYZ", _TICK_EXPECT)
+
+
 FIXTURES = {
     ("thetadata", "equity_eod"): thetadata_equity_eod,
     ("thetadata", "option_eod"): thetadata_option_eod,
@@ -237,6 +348,10 @@ FIXTURES = {
     ("yfinance", "dividend"): yfinance_dividend,
     ("yfinance", "earnings"): yfinance_earnings,
     ("ibkr", "option_quote"): ibkr_option_quote,
+    ("databento", "option_contract"): databento_option_contract,
+    ("databento", "option_trade_quote"): databento_option_trade_quote,
+    ("databento", "option_quote_tick"): databento_option_quote_tick,
+    ("databento", "option_quote_1s"): databento_option_quote_1s,
 }
 
 #: table -> the canonical frame every source of it must project its fixture

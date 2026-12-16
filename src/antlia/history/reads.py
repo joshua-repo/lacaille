@@ -283,6 +283,197 @@ def equity_eod(
     )
 
 
+def option_contract(
+    symbol: str | Sequence[str],
+    start: str | dt.date,
+    end: str | dt.date,
+    *,
+    expiration: str | dt.date | None = None,
+    right: str | None = None,
+    strikes: tuple[float, float] | None = None,
+    source: str | None = None,
+    fetch: bool | None = None,
+    frame: Frame = "arrow",
+    store: str | Path | None = None,
+    latest: bool = True,
+    as_of: dt.datetime | None = None,
+) -> Any:
+    """Every option contract listed on each session, as the source defined it.
+
+    One row per contract per session per listing venue. `occ` is the contract's
+    OCC symbol; `root` differs from `symbol` on an adjusted contract. This is
+    the list a tick table's universe is chosen from.
+    """
+    where, params = _contract_filters(expiration, right, strikes)
+    return _read(
+        "option_contract",
+        symbol,
+        start,
+        end,
+        source=source,
+        fetch=fetch,
+        frame=frame,
+        store=store,
+        latest=latest,
+        as_of=as_of,
+        workers=1,
+        where=where,
+        params=params,
+    )
+
+
+def _ticks(
+    table_name: str,
+    symbol: str | Sequence[str],
+    start: str | dt.date,
+    end: str | dt.date,
+    *,
+    max_dte: int,
+    band: float,
+    expiration: str | dt.date | None,
+    right: str | None,
+    strikes: tuple[float, float] | None,
+    source: str | None,
+    frame: Frame,
+    store: str | Path | None,
+    latest: bool,
+    as_of: dt.datetime | None,
+) -> Any:
+    """A tick table, store only. `max_dte`/`band` name the universe it was filled with.
+
+    The universe is part of what was fetched (the ledger scope), so a read has
+    to name the same one to be told whether it is covered. The row filters
+    (`expiration`, `right`, `strikes`) narrow what comes back and cost nothing.
+    """
+    where, params = _contract_filters(expiration, right, strikes)
+    return _read(
+        table_name,
+        symbol,
+        start,
+        end,
+        source=source,
+        fetch=False,
+        frame=frame,
+        store=store,
+        latest=latest,
+        as_of=as_of,
+        workers=1,
+        where=where,
+        params=params,
+        max_dte=max_dte,
+        band=band,
+    )
+
+
+def option_trade_quote(
+    symbol: str | Sequence[str],
+    start: str | dt.date,
+    end: str | dt.date,
+    *,
+    max_dte: int = 60,
+    band: float = 0.15,
+    expiration: str | dt.date | None = None,
+    right: str | None = None,
+    strikes: tuple[float, float] | None = None,
+    source: str | None = None,
+    frame: Frame = "arrow",
+    store: str | Path | None = None,
+    latest: bool = True,
+    as_of: dt.datetime | None = None,
+) -> Any:
+    """Every option trade with the NBBO at that moment. Never fetches: fill it first.
+
+    There is no aggressor side (OPRA does not send one) and no canonical
+    sale condition. `ts` is the event time; `ts_ns` is the same, exact.
+    """
+    return _ticks(
+        "option_trade_quote",
+        symbol,
+        start,
+        end,
+        max_dte=max_dte,
+        band=band,
+        expiration=expiration,
+        right=right,
+        strikes=strikes,
+        source=source,
+        frame=frame,
+        store=store,
+        latest=latest,
+        as_of=as_of,
+    )
+
+
+def option_quote_tick(
+    symbol: str | Sequence[str],
+    start: str | dt.date,
+    end: str | dt.date,
+    *,
+    max_dte: int = 60,
+    band: float = 0.15,
+    expiration: str | dt.date | None = None,
+    right: str | None = None,
+    strikes: tuple[float, float] | None = None,
+    source: str | None = None,
+    frame: Frame = "arrow",
+    store: str | Path | None = None,
+    latest: bool = True,
+    as_of: dt.datetime | None = None,
+) -> Any:
+    """Every change of an option's NBBO. Never fetches: fill it first."""
+    return _ticks(
+        "option_quote_tick",
+        symbol,
+        start,
+        end,
+        max_dte=max_dte,
+        band=band,
+        expiration=expiration,
+        right=right,
+        strikes=strikes,
+        source=source,
+        frame=frame,
+        store=store,
+        latest=latest,
+        as_of=as_of,
+    )
+
+
+def option_quote_1s(
+    symbol: str | Sequence[str],
+    start: str | dt.date,
+    end: str | dt.date,
+    *,
+    max_dte: int = 60,
+    band: float = 0.15,
+    expiration: str | dt.date | None = None,
+    right: str | None = None,
+    strikes: tuple[float, float] | None = None,
+    source: str | None = None,
+    frame: Frame = "arrow",
+    store: str | Path | None = None,
+    latest: bool = True,
+    as_of: dt.datetime | None = None,
+) -> Any:
+    """An option's NBBO once a second, as the source samples it. Never fetches."""
+    return _ticks(
+        "option_quote_1s",
+        symbol,
+        start,
+        end,
+        max_dte=max_dte,
+        band=band,
+        expiration=expiration,
+        right=right,
+        strikes=strikes,
+        source=source,
+        frame=frame,
+        store=store,
+        latest=latest,
+        as_of=as_of,
+    )
+
+
 def rate_daily(
     series: str | Sequence[str],
     start: str | dt.date,

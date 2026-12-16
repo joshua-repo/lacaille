@@ -12,7 +12,9 @@ and the canonical result is held to the table's declaration:
    York date of its own stamp, even past 20:00 New York;
 4. missing is NULL: no 1.797e308, no INT64_MAX/1e9, no OHLC on a row with no
    volume (P4);
-5. venues: a `*_venue` column never maps a fixture's code to NULL;
+5. venues: a venue column never maps a fixture's code to NULL. It may be
+   NULL only where its side has no price (`bid_venue` with `bid`), which is
+   how a one-sided quote reads;
 6. a table with two or more sources has a parity frame both must match.
 
 A key that is not unique within one fixture write is a warning, not a
@@ -125,8 +127,12 @@ def test_the_projection_meets_the_declaration(tmp_path, source, name):
                     assert r[price] is None, f"{price} on a row with no volume"
 
     # 5. venues
-    for column in (c for c in spec.names if c.endswith("_venue")):
-        assert all(r[column] is not None for r in rows), f"{column} unmapped"
+    for column in (c for c in spec.names if c == "venue" or c.endswith("_venue")):
+        side = column.removesuffix("_venue") if column != "venue" else None
+        for r in rows:
+            if side is not None and side in r and r[side] is None:
+                continue
+            assert r[column] is not None, f"{column} unmapped"
 
     # P2: a fact, not a guarantee
     keys = [tuple(r[k] for k in spec.key) for r in rows]

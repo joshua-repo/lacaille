@@ -208,6 +208,91 @@ EARNINGS = Dataset(
 #: plus provenance -- a recording is a live answer frozen, nothing more.
 OPTION_QUOTE_RECORDED = dataclasses.replace(OPTION_QUOTE, provenance=PROVENANCE)
 
+#: Option tick tables (Databento OPRA). Identity, then `root` -- the OCC root,
+#: which differs from `symbol` on an adjusted contract -- then the request's
+#: `scope` (the universe the row was fetched under), then time: `ts` for joins
+#: and people, `ts_ns` exact. A tick table restates per write (`restate`): its
+#: key is not provably unique, and a ranking by key would drop real ties.
+_TICK_HEAD: tuple[Column, ...] = (
+    Column("date", "DATE", "the New York date of `ts`"),
+    *IDENTITY[Asset.OPTION],
+    Column("root", "VARCHAR", "the OCC root; not `symbol` on an adjusted contract"),
+    Column("scope", "VARCHAR", "the universe this row was fetched under (the ledger scope)"),
+    Column("ts", "TIMESTAMP WITH TIME ZONE", "event time, to the microsecond"),
+    Column("ts_ns", "BIGINT", "event time, ns since the epoch, UTC: exact"),
+    Column("ts_recv", "TIMESTAMP WITH TIME ZONE", "when the source captured it; NULL if unsent"),
+)
+
+#: The consolidated best bid and offer, with the venue (a MIC) at each side.
+#: A side with no quote is NULL, never 0 or a sentinel.
+_NBBO: tuple[Column, ...] = (
+    Column("bid", "DOUBLE"),
+    Column("bid_size", "BIGINT"),
+    Column("ask", "DOUBLE"),
+    Column("ask_size", "BIGINT"),
+    Column("bid_venue", "VARCHAR", "MIC of the venue at the bid"),
+    Column("ask_venue", "VARCHAR", "MIC of the venue at the ask"),
+)
+
+_TICK_KEY = ("date", "symbol", "expiration", "strike", "right", "ts_ns")
+
+OPTION_CONTRACT = Dataset(
+    name="option_contract",
+    asset=Asset.OPTION,
+    key=("date", "symbol", "expiration", "strike", "right", "venue"),
+    columns=(
+        Column("date", "DATE", "the session the listing is for"),
+        *IDENTITY[Asset.OPTION],
+        Column("root", "VARCHAR", "the OCC root; not `symbol` on an adjusted contract"),
+        Column("occ", "VARCHAR", "the 21-character OCC symbol"),
+        Column("multiplier", "BIGINT", "shares per contract"),
+        Column("tick_size", "DOUBLE", "minimum price increment, dollars"),
+        Column("venue", "VARCHAR", "MIC of the publisher that listed it"),
+    ),
+    doc="Every option contract listed on a session, as the source defined it.",
+    provenance=PROVENANCE,
+    restate="write",
+)
+
+OPTION_TRADE_QUOTE = Dataset(
+    name="option_trade_quote",
+    asset=Asset.OPTION,
+    key=_TICK_KEY,
+    columns=(
+        *_TICK_HEAD,
+        Column("price", "DOUBLE"),
+        Column("size", "BIGINT"),
+        Column("venue", "VARCHAR", "MIC of the venue that printed the trade"),
+        *_NBBO,
+    ),
+    doc="Every option trade, with the NBBO at the moment of the trade. No aggressor side.",
+    provenance=PROVENANCE,
+    restate="write",
+    restate_by=("scope",),
+)
+
+OPTION_QUOTE_TICK = Dataset(
+    name="option_quote_tick",
+    asset=Asset.OPTION,
+    key=_TICK_KEY,
+    columns=(*_TICK_HEAD, *_NBBO),
+    doc="Every change of an option's NBBO.",
+    provenance=PROVENANCE,
+    restate="write",
+    restate_by=("scope",),
+)
+
+OPTION_QUOTE_1S = Dataset(
+    name="option_quote_1s",
+    asset=Asset.OPTION,
+    key=_TICK_KEY,
+    columns=(*_TICK_HEAD, *_NBBO),
+    doc="An option's NBBO sampled once a second, as the source samples it.",
+    provenance=PROVENANCE,
+    restate="write",
+    restate_by=("scope",),
+)
+
 TABLES: dict[str, TableSpec] = {
     t.name: t
     for t in (
@@ -219,12 +304,27 @@ TABLES: dict[str, TableSpec] = {
         DIVIDEND,
         EARNINGS,
         OPTION_QUOTE_RECORDED,
+        OPTION_CONTRACT,
+        OPTION_TRADE_QUOTE,
+        OPTION_QUOTE_TICK,
+        OPTION_QUOTE_1S,
     )
 }
 
 #: Tables laid out one directory per session date. `expirations` is not one of
 #: them: it is a listing about a symbol, not an observation about a day.
-DATED: frozenset[str] = frozenset({"equity_eod", "option_eod", "rate_daily", "option_quote"})
+DATED: frozenset[str] = frozenset(
+    {
+        "equity_eod",
+        "option_eod",
+        "rate_daily",
+        "option_quote",
+        "option_contract",
+        "option_trade_quote",
+        "option_quote_tick",
+        "option_quote_1s",
+    }
+)
 
 #: Tables filled by `history.record()` from a live answer, never fetched. They
 #: have no plan and no ledger: a snapshot is a sample of a moment, and there
