@@ -19,7 +19,7 @@ you call the vendor's client. `session()` yields the vendor's own object.
 It imports nothing else from antlia and has no required dependencies, so a
 consumer that wants only authentication is not made to install a query engine.
 Vendor SDKs are optional extras, imported when their source is first used --
-`antlia[ibkr]`, `antlia[thetadata]`, `antlia[trading212]`, `antlia[yfinance]`.
+`antlia[databento]`, `antlia[ibkr]`, `antlia[thetadata]`, `antlia[trading212]`, `antlia[yfinance]`.
 
 Adding a source: write a `Provider` with a `SourceSpec` and `register()` it.
 """

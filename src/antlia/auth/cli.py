@@ -67,6 +67,12 @@ port = 4002
 
 [yfinance]
 # rate_limit = 2
+
+# Databento bills every data request per byte. budget_usd is the most this
+# store may ever spend there; unset means antlia refuses to spend anything.
+[databento]
+# api_key = ""             # starts "db-"
+# budget_usd = 0
 """
 
 

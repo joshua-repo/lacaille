@@ -44,6 +44,10 @@ yfinance = ["yfinance>=0.2"]
 # and set in type by a headless browser. Optional because nothing else in
 # pictor draws with it -- and vela must never import it (a contract below).
 publish = ["matplotlib>=3.8"]
+# Databento's client: OPRA tick data, billed per byte (the spending guard is
+# antlia's, in history/ingest.py). It brings pandas, aiohttp and requests;
+# antlia's own code still converts through Arrow.
+databento = ["databento>=0.60"]
 
 [dependency-groups]
 dev = [
@@ -116,7 +120,7 @@ name = "vela and pictor import no vendor SDK or HTTP client"
 type = "forbidden"
 source_modules = ["vela", "pictor"]
 forbidden_modules = [
-    "ib_async", "ib_insync", "ibapi", "thetadata", "yfinance",
+    "ib_async", "ib_insync", "ibapi", "thetadata", "yfinance", "databento", "databento_dbn",
     "httpx", "requests", "aiohttp", "urllib3", "websockets",
 ]
 
@@ -126,7 +130,8 @@ name = "puppis imports no vendor SDK but IBKR's"
 type = "forbidden"
 source_modules = ["puppis"]
 forbidden_modules = [
-    "thetadata", "yfinance", "httpx", "requests", "aiohttp", "urllib3", "websockets",
+    "thetadata", "yfinance", "databento", "databento_dbn",
+    "httpx", "requests", "aiohttp", "urllib3", "websockets",
 ]
 
 # Static imports only: `puppis.ibkr` itself loads ib_async through importlib,
@@ -190,7 +195,7 @@ type = "forbidden"
 source_modules = [
     "antlia.schema",
     "antlia.auth", "antlia.auth.base", "antlia.auth.credentials", "antlia.auth.errors",
-    "antlia.auth.fred", "antlia.auth.ibkr", "antlia.auth.pool", "antlia.auth.ratelimit",
+    "antlia.auth.databento", "antlia.auth.fred", "antlia.auth.ibkr", "antlia.auth.pool", "antlia.auth.ratelimit",
     "antlia.auth.registry", "antlia.auth.sessionlock", "antlia.auth.spec", "antlia.auth.thetadata", "antlia.auth.trading212",
     "antlia.auth.yfinance",
     "antlia.gateway", "antlia.gateway.base", "antlia.gateway.control", "antlia.gateway.errors",
@@ -235,6 +240,7 @@ files = ["src", "tests"]
 [[tool.mypy.overrides]]
 module = [
     "ib_async.*", "thetadata.*", "yfinance.*", "httpx.*", "duckdb.*", "pyarrow.*",
+    "databento.*", "databento_dbn.*",
     "polars.*", "matplotlib.*",
 ]
 ignore_missing_imports = true

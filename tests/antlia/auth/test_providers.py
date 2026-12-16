@@ -26,13 +26,20 @@ def cred_for(provider, profile=None, **overrides):
 
 class TestRegistry:
     def test_builtin_sources_are_all_registered(self):
-        assert set(registry.sources()) >= {"ibkr", "thetadata", "trading212", "yfinance"}
+        assert set(registry.sources()) >= {
+            "databento",
+            "ibkr",
+            "thetadata",
+            "trading212",
+            "yfinance",
+        }
 
     def test_listing_sources_imports_no_adapter(self):
         # The adapters only: purging all of `antlia.auth.` would re-import
         # `errors` later and split `ConnectionFailed` into two classes.
         adapters = {
-            f"antlia.auth.{n}" for n in ("fred", "ibkr", "thetadata", "trading212", "yfinance")
+            f"antlia.auth.{n}"
+            for n in ("databento", "fred", "ibkr", "thetadata", "trading212", "yfinance")
         }
         for name in adapters:
             sys.modules.pop(name, None)

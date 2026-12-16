@@ -15,6 +15,7 @@ from antlia.auth.errors import UnknownSource
 
 #: Built-in sources, as "module:attribute" so nothing imports at startup.
 _BUILTIN: dict[str, str] = {
+    "databento": "antlia.auth.databento:DatabentoProvider",
     "fred": "antlia.auth.fred:FredProvider",
     "ibkr": "antlia.auth.ibkr:IBKRProvider",
     "thetadata": "antlia.auth.thetadata:ThetaDataProvider",

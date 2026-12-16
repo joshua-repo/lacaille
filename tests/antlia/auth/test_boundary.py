@@ -71,7 +71,7 @@ def test_importing_live_pulls_in_no_vendor_sdk_and_no_engine(module):
         f"import {module};"
         "added = {m.split('.')[0] for m in set(sys.modules) - before};"
         "print(sorted(added & {'ib_async', 'thetadata', 'yfinance', 'httpx', 'pandas',"
-        " 'duckdb', 'pyarrow'}))"
+        " 'duckdb', 'pyarrow', 'databento', 'databento_dbn'}))"
     ).stdout
     assert out.strip() == "[]"
 
@@ -112,7 +112,7 @@ def test_importing_history_pulls_in_no_vendor_sdk_and_no_dataframe_library():
         "import antlia.history;"
         "added = {m.split('.')[0] for m in set(sys.modules) - before};"
         "print(sorted(added & {'ib_async', 'thetadata', 'yfinance', 'httpx', "
-        "'pandas', 'polars'}))"
+        "'pandas', 'polars', 'databento', 'databento_dbn'}))"
     ).stdout
     assert out.strip() == "[]"
 
