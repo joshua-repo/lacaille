@@ -55,7 +55,7 @@ import itertools
 import os
 import shutil
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -165,6 +165,15 @@ def _table(result: Any) -> pa.Table:
     return getter()
 
 
+def _reader(result: Any) -> pa.RecordBatchReader:
+    """A streaming reader over a DuckDB result, across the same 1.4 rename.
+
+    `to_arrow_reader()` is 1.4's name; `fetch_record_batch()` is 1.0-1.3's.
+    """
+    getter = getattr(result, "to_arrow_reader", None) or result.fetch_record_batch
+    return getter()
+
+
 def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
@@ -189,7 +198,7 @@ def write(
     base: Path,
     source: str,
     spec: TableSpec,
-    frame: pa.Table,
+    frame: pa.Table | pa.RecordBatchReader,
     date_expression: str | None,
     *,
     ingested_at: dt.datetime | None = None,
@@ -202,26 +211,17 @@ def write(
     `date_expression` is the source's own `date` projection, evaluated here to
     produce the partition value. It is required for dated tables and ignored
     for the rest.
+
+    `frame` may be a `RecordBatchReader`, for a vendor answer too big to hold
+    at once (a day of ticks). It is streamed batch by batch into one write:
+    one id, as many files as the partitions need, in the vendor's own order.
     """
     stamp = ingested_at or dt.datetime.now(dt.UTC)
     tag = f"{stamp:{STAMP}}-{os.getpid()}-{next(_serial)}"
-    if frame.num_rows == 0:
+    if isinstance(frame, pa.Table) and frame.num_rows == 0:
         return Written(0, tag)
-    con = connect()
-    try:
-        con.register("vendor", frame)
-        columns = ", ".join(_quote(n) for n in frame.column_names)
-        extra = f", {date_expression} AS {PARTITION}" if spec.name in DATED else ""
-        if spec.name in DATED and not date_expression:
-            raise ValueError(f"{spec.name} is partitioned by date; the source gave no expression")
-        prepared = _table(
-            con.execute(
-                f"SELECT {columns}, ? AS source, ?::TIMESTAMPTZ AS ingested_at{extra} FROM vendor",
-                [source, stamp],
-            )
-        )
-    finally:
-        con.close()
+    if spec.name in DATED and not date_expression:
+        raise ValueError(f"{spec.name} is partitioned by date; the source gave no expression")
 
     # Deferred: `pyarrow.dataset` imports pandas when it is installed, and a
     # read has no use for either. Keeping it inside the writer is what lets
@@ -229,32 +229,52 @@ def write(
     import pyarrow.dataset as ds
 
     directory = table_dir(base, source, spec.name)
-    partitioning = None
-    if spec.name in DATED:
-        partitioning = ds.partitioning(
-            pa.schema([(PARTITION, prepared.schema.field(PARTITION).type)]), flavor="hive"
-        )
-
-    # **Staged, then renamed into place.** Writing straight to the final name
-    # means a killed process leaves a truncated Parquet file -- and because the
-    # reader unions the whole glob to align schemas, one truncated file makes
-    # *every* date in the table unreadable, not just its own. That poisons a
-    # store rather than losing a file. A rename within one filesystem is
-    # atomic, so a reader sees a file either whole or not at all. `fx.cache`
-    # has always done this; this tier did not, and it was the more expensive
-    # place to get it wrong.
     staging = staging_dir(base) / tag
+    con = connect()
     try:
+        con.register("vendor", frame)
+        columns = ", ".join(_quote(n) for n in frame.schema.names)
+        extra = f", {date_expression} AS {PARTITION}" if spec.name in DATED else ""
+        result = con.execute(
+            f"SELECT {columns}, ? AS source, ?::TIMESTAMPTZ AS ingested_at{extra} FROM vendor",
+            [source, stamp],
+        )
+        # Streamed, not materialised: DuckDB hands out batches and
+        # `write_dataset` consumes them, so a day of ticks never sits in
+        # memory whole. The count is taken on the way through.
+        prepared = _reader(result)
+        rows = 0
+
+        def counted() -> Iterator[pa.RecordBatch]:
+            nonlocal rows
+            for batch in prepared:
+                rows += batch.num_rows
+                yield batch
+
+        partitioning = None
+        if spec.name in DATED:
+            partitioning = ds.partitioning(
+                pa.schema([(PARTITION, prepared.schema.field(PARTITION).type)]), flavor="hive"
+            )
+
+        # **Staged, then renamed into place.** Writing straight to the final
+        # name means a killed process leaves a truncated Parquet file -- and
+        # because the reader unions the whole glob to align schemas, one
+        # truncated file makes *every* date in the table unreadable, not just
+        # its own. That poisons a store rather than losing a file. A rename
+        # within one filesystem is atomic, so a reader sees a file either
+        # whole or not at all. `fx.cache` has always done this; this tier did
+        # not, and it was the more expensive place to get it wrong.
         staging.mkdir(parents=True, exist_ok=True)
         ds.write_dataset(
-            prepared,
+            pa.RecordBatchReader.from_batches(prepared.schema, counted()),
             staging,
             format="parquet",
             partitioning=partitioning,
             basename_template=f"{tag}-{{i}}.parquet",
             existing_data_behavior="overwrite_or_ignore",
         )
-        staged = sorted(staging.rglob("*.parquet"))
+        staged = sorted(staging.rglob("*.parquet")) if rows else []
         # Only the renames are serialised: encoding Parquet is the slow part
         # and holding the lock across it would serialise a parallel ingest for
         # no reason.
@@ -264,8 +284,9 @@ def write(
                 target.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(path, target)
     finally:
+        con.close()
         shutil.rmtree(staging, ignore_errors=True)
-    return Written(int(prepared.num_rows), tag)
+    return Written(rows, tag)
 
 
 @dataclass(frozen=True, slots=True)
@@ -491,7 +512,20 @@ def read(
         select += ", " + ", ".join(_quote(c.name) for c in PROVENANCE)
 
         key = ", ".join(_quote(k) for k in spec.key)
-        rank = f"row_number() OVER (PARTITION BY {key} ORDER BY ingested_at DESC) AS __rn"
+        if spec.restate == "write":
+            # A whole write restates a whole write: keep every row stamped
+            # with the newest `ingested_at` in its group. No ranking by key,
+            # which would drop ties a tick table really has.
+            if spec.name not in DATED:
+                raise ValueError(f"{spec.name} restates per write but is not partitioned by date")
+            group = ", ".join(_quote(c) for c in (spec.subject, "date", *spec.restate_by))
+            rank = f"max(ingested_at) OVER (PARTITION BY {group}) AS __newest"
+            keep = "ingested_at = __newest"
+        elif spec.restate == "row":
+            rank = f"row_number() OVER (PARTITION BY {key} ORDER BY ingested_at DESC) AS __rn"
+            keep = "__rn = 1"
+        else:
+            raise ValueError(f"{spec.name}: restate must be 'row' or 'write', not {spec.restate!r}")
         inner = (
             f"SELECT {select}, {rank} FROM read_parquet(?, hive_partitioning=true, "
             f"union_by_name=true){scan_filter}"
@@ -499,7 +533,7 @@ def read(
 
         outer_where = list(where)
         if latest:
-            outer_where.append("__rn = 1")
+            outer_where.append(keep)
         clause = (" WHERE " + " AND ".join(outer_where)) if outer_where else ""
         order = key if latest else f"{key}, ingested_at"
         columns = ", ".join(_quote(n) for n in spec.names)

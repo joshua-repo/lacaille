@@ -83,6 +83,15 @@ class Dataset:
     columns: tuple[Column, ...]
     doc: str = ""
     provenance: tuple[Column, ...] = ()
+    #: How a later append restates an earlier one in `history`. `"row"`: the
+    #: newest append per `key` wins, row by row (EOD tables). `"write"`: the
+    #: newest *write* per (subject, `date`, *restate_by*) wins whole, and every
+    #: row in it survives -- for tick tables, whose key is not provably unique
+    #: and where a per-key ranking would silently drop ties.
+    restate: str = "row"
+    #: Extra canonical columns that, with the subject and `date`, say which
+    #: writes restate each other under `restate="write"`.
+    restate_by: tuple[str, ...] = ()
 
     @property
     def all_columns(self) -> tuple[Column, ...]:
