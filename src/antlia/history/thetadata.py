@@ -128,6 +128,17 @@ _EOD = {
     "stamp": '"created"',
 }
 
+#: `option_eod` prices on a contract-day with no trade. ThetaData sends
+#: `open/high/low/close = 0.0` there (and `last_trade` at midnight New York),
+#: which is a placeholder, not a price: the canonical rule is that a missing
+#: value is NULL, never 0. Mapped at read time, so `raw/` keeps the 0.0 as
+#: sent. The NBBO columns are untouched -- an untraded contract is still
+#: quoted. `equity_eod` keeps `_EOD`: a no-trade equity session does not occur.
+_NO_TRADE_IS_NULL = {
+    column: f'CASE WHEN "volume" = 0 THEN NULL ELSE "{column}" END'
+    for column in ("open", "high", "low", "close")
+}
+
 #: The session date. `created` is 17:15 New York on the session it summarises,
 #: so the cast has to be done *in New York* -- a machine in Tokyo casting the
 #: same instant lands on the next day.
@@ -331,6 +342,7 @@ class ThetaDataHistory(HistorySource):
                     "WHEN 'PUT' THEN 'P' WHEN 'P' THEN 'P' END"
                 ),
                 **_EOD,
+                **_NO_TRADE_IS_NULL,
             }
         if table == "expirations":
             return {

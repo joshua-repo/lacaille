@@ -108,6 +108,39 @@ def test_the_projection_normalises_the_vendor_frame(tmp_path):
     assert "bid_condition" not in out.column_names
 
 
+def test_a_contract_day_with_no_trade_has_null_prices_not_zero(tmp_path):
+    # ThetaData sends OHLC = 0.0 when nothing traded. The canonical rule is
+    # NULL for a missing value; the quote stays, because the contract was
+    # still quoted, and the raw file keeps the vendor's 0.0.
+    import pyarrow.parquet as pq
+
+    frame = vendor_option_frame()
+    for name in ("open", "high", "low", "close", "volume", "count"):
+        index = frame.column_names.index(name)
+        frame = frame.set_column(index, name, pa.array([0, 0], type=frame.schema.field(name).type))
+    src = ThetaDataHistory()
+    store.write(tmp_path, src.name, OPTION_EOD, frame, src.projection("option_eod")["date"])
+
+    rows = store.read(tmp_path, src.name, OPTION_EOD, src.projection("option_eod")).to_pydict()
+    for name in ("open", "high", "low", "close"):
+        assert rows[name] == [None, None]
+    assert rows["volume"] == [0, 0]
+    assert rows["bid"] == [5.4, 3.7]
+
+    files = sorted((tmp_path / "raw" / "thetadata" / "option_eod").glob("**/*.parquet"))
+    assert pq.read_table(files[0]).column("close").to_pylist() == [0.0, 0.0]
+
+
+def test_a_traded_contract_keeps_its_prices(tmp_path):
+    src = ThetaDataHistory()
+    store.write(
+        tmp_path, src.name, OPTION_EOD, vendor_option_frame(), src.projection("option_eod")["date"]
+    )
+    rows = store.read(tmp_path, src.name, OPTION_EOD, src.projection("option_eod")).to_pydict()
+    assert rows["close"] == [5.5, 3.8]
+    assert rows["open"] == [5.0, 4.0]
+
+
 def test_the_raw_file_keeps_every_vendor_column(tmp_path):
     import pyarrow.parquet as pq
 
